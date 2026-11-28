@@ -74,9 +74,9 @@ async function main() {
     const metrics = source.slice(source.indexOf('function mediumMetrics(){'), source.indexOf('function singleText('));
     assert.equal(sha256(metrics), '26ec768e6a3d47fb0a37b96dcffc2debd2a0a4be385440f1db617bbcf6e04696');
   });
-  await test('Loader bytes remain unchanged', () => {
+  await test('Loader bytes match approved v1.5', () => {
     assert.equal(sha256(fs.readFileSync(path.join(root, 'loader.js'))),
-      '2806858b80e5333b740e2d5caea44c7bb8aa66791defb24f40fa2cb40d4d359a');
+      'f481f7224f98c64a3933083bda079314c35f94f0c3d311f2cb682f967d629e41');
   });
 
   const unknownLabels = [
@@ -252,7 +252,9 @@ async function main() {
         assert.equal(url.searchParams.get('latitude'), String(cfg.fallbackLat));
         assert.equal(url.searchParams.get('longitude'), String(cfg.fallbackLon));
         for (const [key, value] of Object.entries(cfg)) assert.equal(r.context.ORE_DASH_CONFIG.cfg[key], value);
-        assert.equal(r.record.writes.length, 0);
+        // The mock now supports verified local weather-cache moves. No other writes are permitted.
+        assert.ok(r.record.writes.every(p=>p.startsWith('/documents/ore-dashboard-weather/pending-')));
+        assert.equal(r.record.calendarWrites,0);
       });
     }
     for (const geocodeResult of [[{locality: '合成現在市'}], []]) {

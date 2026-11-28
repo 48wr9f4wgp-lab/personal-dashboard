@@ -158,8 +158,8 @@ async function main(){
   if(sourceState==='lastGood')assert.ok(tt.includes('前回コード'));
   const budget=+/budget=(\d+)pt/.exec(r.record.logs.find(x=>x.includes(' medium;')))[1];assert.ok(budget<=(width<=320?141:155));
  });
- for(const flag of ['noTimer','timerError'])await test('Unavailable Timer does not prevent native weather request '+flag,async()=>{
-  const r=await scenario({[flag]:true});assert.equal(r.record.weatherRequests.length,1);assert.ok(r.fetchLog.includes('source=network'));
+ for(const flag of ['noTimer','timerError'])await test('Unavailable Timer prevents an unbounded native weather request '+flag,async()=>{
+  const r=await scenario({[flag]:true});assert.equal(r.record.weatherRequests.length,0);assert.ok(r.fetchLog.includes('source=none'));assert.ok(texts(r.widget).includes('天気を取得できません'));assert.equal(r.record.published.length,1);
  });
  await test('Unsettled native request has bounded await, no overlap, no late cache mutation',async()=>{
   const {files}=await seeded();const saved=files.get(CACHE);

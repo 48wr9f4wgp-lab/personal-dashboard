@@ -108,7 +108,9 @@ function env(opts={}) {
     fileExists:p=>{if(opts.cacheStatError)throw new Error('Mock file metadata failure');return files.has(p)||dirs.has(p);},
     createDirectory:p=>{if(opts.cacheDirectoryError)throw new Error('Mock directory failure');dirs.add(p);},
     readString:p=>{if(opts.cacheReadError)throw new Error('Mock read failure');if(!files.has(p))throw new Error('Missing mock file');return files.get(p);},
-    writeString:(p,s)=>{if(opts.cacheWriteError)throw new Error('Mock storage full');files.set(p,s);record.writes.push(p);}};
+    writeString:(p,s)=>{if(opts.cacheWriteError)throw new Error('Mock storage full');files.set(p,s);record.writes.push(p);},
+    move:(a,b)=>{if(!files.has(a))throw new Error('Missing source');files.set(b,files.get(a));files.delete(a);},
+    remove:p=>{files.delete(p);}};
   const mock={Date:Clock,Color,Size,Rect,ListWidget,Font,DateFormatter,Request,DrawContext,
     Device:{screenSize:()=>({width:opts.screenWidth||393,height:852})},
     SFSymbol:{named:name=>opts.missingSymbols?.includes(name)?null:({image:{symbol:name},applyFont(){}})},
@@ -473,7 +475,7 @@ async function main(){
   for(const remoteCode of incompleteDownloads)await test('Loader preserves cache on incomplete download '+JSON.stringify(remoteCode),async()=>{
     const r=await run(loader,{remoteCode,cache:source});
     assert.ok(texts(r.widget).includes('前回コード'));assert.equal(r.files.get(CACHE),source);
-    assert.equal(r.record.writes.length,0);assert.equal(r.record.complete,1);
+    assert.equal(r.record.writes.filter(p=>p.includes('ore-dashboard-loader')).length,0);assert.equal(r.record.complete,1);
   });
   await test('Loader rejects empty first download with an actionable widget',async()=>{
     const r=await run(loader,{remoteCode:''});assert.ok(texts(r.widget).includes('初回取得に失敗'));
@@ -486,7 +488,7 @@ async function main(){
   await test('Loader supports an already-saved legacy renderer without promoting it',async()=>{
     const legacy='const VERSION = "1.74-github"; const w=new ListWidget(); w.addText("前回コード"); Script.setWidget(w);';
     const r=await run(loader,{remoteError:true,cache:legacy});
-    assert.ok(texts(r.widget).includes('前回コード'));assert.equal(r.record.writes.length,0);
+    assert.ok(texts(r.widget).includes('前回コード'));assert.equal(r.record.writes.filter(p=>p.includes('ore-dashboard-loader')).length,0);
     assert.equal(r.files.get(CACHE),legacy);assert.equal(r.record.complete,1);
   });
   for(const fault of ['cacheReadError','cacheStatError'])await test('Loader recovery handles '+fault,async()=>{
@@ -497,7 +499,7 @@ async function main(){
   for(const fault of ['cacheDirectoryError','cacheStatError','cacheWriteError'])await test('Storage failure does not block network render: '+fault,async()=>{
     const r=await run(loader,{[fault]:true});
     assert.ok(texts(r.widget).includes('Schedule today'));assert.ok(!texts(r.widget).includes('前回コード'));
-    assert.equal(r.record.published.length,1);assert.equal(r.record.complete,1);
+    assert.equal(r.record.published.length,2);assert.equal(texts(r.record.published[0])[0],'ダッシュボード更新');assert.equal(r.record.complete,1);
   });
   for(const dark of [false,true]){
     await test('v177 two backgrounds with deadlines before schedules '+dark,async()=>{
@@ -556,12 +558,12 @@ async function main(){
     });
   }
 
-  await test('v181 preserves Medium metrics and Loader, with responsive Large metrics',()=>{
+  await test('v184 preserves Medium metrics and pins the approved Loader v1.5',()=>{
     const metrics=source.slice(source.indexOf('function mediumMetrics(){'),source.indexOf('function singleText('));
     assert.equal(crypto.createHash('sha256').update(metrics).digest('hex'),"26ec768e6a3d47fb0a37b96dcffc2debd2a0a4be385440f1db617bbcf6e04696");
     assert.equal(/const L=([^;]+);/.exec(source)[1],"largeMetrics()");
     assert.ok(source.includes('width:Math.min(329,mediumMetrics().width-8),dayWidth:38,timeWidth:44'));
-    assert.equal(gitHash(loader),'b798fef13c2daa30df5f6b0b202c5d63551615a1');
+    assert.equal(gitHash(loader),'0eb3d15af265333aa50213938b27c30a13e352f0');
   });
   for(const count of [0,1,2])await test('v177 deadline count '+count+' keeps all six appointments',async()=>{
     const items=fixtures();let seen=0;
