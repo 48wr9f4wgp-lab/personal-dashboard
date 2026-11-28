@@ -242,11 +242,11 @@ async function main(){
     const r=await run(source,{family:'medium',runtime:{}});const tt=texts(r.widget);
     assert.ok(tt.includes('取得元不明'));
   });
-  await test('Medium partial forecast hides incomplete cells instead of publishing placeholders',async()=>{
+  await test('Medium partial forecast retains the known temperature',async()=>{
     const j=weatherJSON();j.daily.temperature_2m_max[2]=null;
     const r=await run(source,{family:'medium',data:j,runtime:{codeSource:'network'}});const tt=texts(r.widget);
-    assert.equal(tt.filter(t=>t==='--').length,0);assert.equal(tt.filter(t=>t==='/').length,2);
-    assert.ok(tt.includes('未取得'));assert.ok(tt.includes('予報一部未取得'));
+    assert.equal(tt.filter(t=>t==='--').length,0);assert.equal(tt.filter(t=>t==='/').length,3);
+    assert.ok(tt.includes('—'));assert.ok(tt.includes('予報一部未取得'));
   });
   const timestampCases=[
     ['2030-01-30T12:00',32400,'2030-01-30T03:00:00.000Z'],
@@ -558,12 +558,12 @@ async function main(){
     });
   }
 
-  await test('v185 preserves Medium metrics and pins the approved Loader v1.6',()=>{
+  await test('v185 preserves Medium metrics and pins the Loader v1.7',()=>{
     const metrics=source.slice(source.indexOf('function mediumMetrics(){'),source.indexOf('function singleText('));
     assert.equal(crypto.createHash('sha256').update(metrics).digest('hex'),"26ec768e6a3d47fb0a37b96dcffc2debd2a0a4be385440f1db617bbcf6e04696");
     assert.equal(/const L=([^;]+);/.exec(source)[1],"largeMetrics()");
     assert.ok(source.includes('width:Math.min(329,mediumMetrics().width-8),dayWidth:38,timeWidth:44'));
-    assert.equal(gitHash(loader),'01ff3397c6989b240784dfe2569696e18cf689ae');
+    assert.equal(gitHash(loader),'5192615fd0928005db9af8cf5eaef63d09040dd6');
   });
   for(const count of [0,1,2])await test('v177 deadline count '+count+' keeps all six appointments',async()=>{
     const items=fixtures();let seen=0;

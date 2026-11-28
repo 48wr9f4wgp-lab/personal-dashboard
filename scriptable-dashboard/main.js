@@ -1,8 +1,8 @@
-// 俺専用ダッシュボード v1.85-github
+// 俺専用ダッシュボード v1.86-github
 // Remote main for Scriptable loader.
 // IMPORTANT: Script.complete() は loader 側で呼ぶ。
 
-const VERSION = "1.85-github";
+const VERSION = "1.86-github";
 
 const USER = globalThis.ORE_DASH_CONFIG || {};
 const RUN_NOW = new Date();
@@ -231,8 +231,8 @@ function parseWeatherPayload(j,receivedAt=new Date()){
       const max=temperatureOrNull(read("temperature_2m_max",i));
       const min=temperatureOrNull(read("temperature_2m_min",i));
       const rain=precipitationProbabilityOrNull(read("precipitation_probability_max",i));
-      const coherent=max!==null&&min!==null&&max>=min;
-      return {date,code,max:coherent?Math.round(max):null,min:coherent?Math.round(min):null,
+      const coherent=max===null||min===null||max>=min;
+      return {date,code,max:coherent&&max!==null?Math.round(max):null,min:coherent&&min!==null?Math.round(min):null,
         rain:rain===null?null:Math.round(rain)};
     }).filter(day=>parseISODate(day.date));
     const tempRaw=temperatureOrNull(j.current.temperature_2m);
@@ -1112,7 +1112,7 @@ for(const row of allScheduleRows){
 const actionableDeadlines=deadlineData.items.filter(it=>{
   const days=daysBetween(RUN_NOW,it.date);
   return days>=0 && days<=CFG.deadlineDisplayDays;
-});
+}).sort((a,b)=>Number(deadlineTimeElapsed(a))-Number(deadlineTimeElapsed(b))||a.date-b.date);
 const shownDeadlines=actionableDeadlines.slice(0,CFG.deadlineMaxItems);
 
 const [weatherName,weatherIcon,weatherDisplayCode,weatherDisplayReason]=currentWeatherInfo(W);
@@ -1124,7 +1124,7 @@ if(resolveFamily()==="medium"){
   const state=mediumState(eventsData,upcomingData,deadlineData,W,position,runtime);
   const mediumWeatherUsable=W.ok&&!W.stale&&!W.timeUnverified;
   const mediumForecastDays=forecastGrid(W);
-  const mediumForecastUsable=mediumWeatherUsable&&mediumForecastDays.some(day=>day.code!==null||day.max!==null);
+  const mediumForecastUsable=mediumWeatherUsable&&mediumForecastDays.some(day=>day.code!==null||day.max!==null||day.min!==null);
   const codeSourceWarning=runtime.codeSource==="lastGood"?"前回コード":runtime.codeSource==="network"?"":"取得元不明";
   const dataIssues=state.issues.filter(issue=>issue!=="前回コード");
   const dataLabel=dataIssues.length>1?"一部未取得":(dataIssues[0]||"");
@@ -1182,10 +1182,10 @@ if(resolveFamily()==="medium"){
       centeredRow(cell,46,14,row=>day.code===null?singleText(row,"未取得",Font.mediumSystemFont(8),C.orange):icon(row,weatherInfo(day.code)[1],weatherTint(day.code),14));
       cell.addSpacer(1);
       centeredRow(cell,46,12,row=>{
-        if(day.max===null||day.min===null){singleText(row,"未取得",Font.mediumSystemFont(8),C.orange);return;}
-        singleText(row,numberLabel(day.max),Font.semiboldSystemFont(10),C.red);
+        if(day.max===null&&day.min===null){singleText(row,"未取得",Font.mediumSystemFont(8),C.orange);return;}
+        singleText(row,day.max===null?"—":numberLabel(day.max),Font.semiboldSystemFont(10),C.red);
         singleText(row,"/",Font.mediumSystemFont(9),C.gray);
-        singleText(row,numberLabel(day.min),Font.semiboldSystemFont(10),C.blue);
+        singleText(row,day.min===null?"—":numberLabel(day.min),Font.semiboldSystemFont(10),C.blue);
       });
       if(i<2)forecasts.addSpacer(4);
     });
@@ -1439,16 +1439,15 @@ if(agendaSectionGap)agendaCard.addSpacer(agendaSectionGap);
 const scheduleCard=agendaCard.addStack();scheduleCard.layoutVertically();scheduleCard.size=new Size(contentWidth,0);
 const sh=fixedRow(scheduleCard,contentWidth,L.agendaHeading);
 singleText(sh,"予定",Font.semiboldSystemFont(11),C.sub);sh.addSpacer(7);
-const sectionRule=sh.addStack();sectionRule.size=new Size(28,1);sectionRule.backgroundColor=C.separator;sh.addSpacer();
+sh.addSpacer();
 const schedulePartial=!eventsData.ok||!upcomingData.ok;
 const codeSourceWarning=runtime.codeSource==="lastGood"?"前回コード":runtime.codeSource==="network"?"":"取得元不明";
 if(deadlineData.partial){singleText(sh,"期限一部未取得",Font.mediumSystemFont(8),C.orange);sh.addSpacer(4);}
 if(actionableDeadlines.length>largeDeadlines.length){singleText(sh,"期限は直近2件",Font.mediumSystemFont(8),C.sub);sh.addSpacer(6);}
 if(codeSourceWarning){singleText(sh,codeSourceWarning,Font.semiboldSystemFont(9),C.orange);if(schedulePartial)sh.addSpacer(6);}
 if(schedulePartial)singleText(sh,!eventsData.ok&&!upcomingData.ok?"一部取得失敗":!eventsData.ok?"今日未取得":"以後未取得",Font.mediumSystemFont(8),C.orange);
-else if(!codeSourceWarning&&!deadlineData.partial&&actionableDeadlines.length<=largeDeadlines.length){
-  singleText(sh,"表示 "+fmtTime(fetchedAt),Font.mediumSystemFont(8),C.sub);
-}
+sh.addSpacer(4);
+singleText(sh,"画面作成 "+fmtTime(renderedAt),Font.mediumSystemFont(8),C.sub);
 if(!scheduleRows.length){
   const empty=fixedRow(scheduleCard,contentWidth,agendaHeights[0]);
   singleText(empty,schedulePartial?"予定を取得できません":"直近の予定なし",Font.mediumSystemFont(11),schedulePartial?C.orange:C.sub);
@@ -1486,7 +1485,7 @@ if(largeWeatherUsable){
   const weekDays=[0,1,2,3,4,5].map(offset=>{
     const date=isoDay(addDays(weatherBase,offset));return (W.daily||[]).find(day=>day.date===date)||{date,code:null,max:null,min:null};
   });
-  const weekAvailable=weekDays.some(day=>day.code!==null||day.max!==null);
+  const weekAvailable=weekDays.some(day=>day.code!==null||day.max!==null||day.min!==null);
   const weekCard=mkCard(w);weekCard.size=new Size(L.width,0);weekCard.setPadding(5,12,5,12);
   const wh=largeForecastHeading(weekCard,contentWidth);
   // The body below already explains missing forecasts. Do not append another
@@ -1500,8 +1499,8 @@ if(largeWeatherUsable){
       centeredRow(cell,cellWidth,12,row=>singleText(row,label,Font.mediumSystemFont(9),index===0?C.red:C.sub));cell.addSpacer(1);
       centeredRow(cell,cellWidth,16,row=>day.code===null?singleText(row,"未取得",Font.mediumSystemFont(8),C.orange):icon(row,weatherInfo(day.code)[1],largeWeatherTint(day.code),15));cell.addSpacer(1);
       centeredRow(cell,cellWidth,12,row=>{
-        if(day.max===null||day.min===null){singleText(row,"未取得",Font.mediumSystemFont(8),C.orange);return;}
-        singleText(row,numberLabel(day.max),Font.semiboldSystemFont(10),C.red);singleText(row,"/",Font.mediumSystemFont(9),C.sub);singleText(row,numberLabel(day.min),Font.semiboldSystemFont(10),C.blue);
+        if(day.max===null&&day.min===null){singleText(row,"未取得",Font.mediumSystemFont(8),C.orange);return;}
+        singleText(row,day.max===null?"—":numberLabel(day.max),Font.semiboldSystemFont(10),C.red);singleText(row,"/",Font.mediumSystemFont(9),C.sub);singleText(row,day.min===null?"—":numberLabel(day.min),Font.semiboldSystemFont(10),C.blue);
       });
       if(index<weekDays.length-1)grid.addSpacer(gap);
     });

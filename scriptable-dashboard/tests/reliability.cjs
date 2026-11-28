@@ -101,7 +101,7 @@ test('manual family resolves consistently regardless of capitalization',async()=
 test('only successfully rendered code is kept in the two newest generation files',async()=>{
   const files=new Map([[CACHE,stalled]]);
   for(const v of ['1.85','1.86','1.87']){
-    await render(loader,{files,remoteCode:main.replaceAll('1.85-github',v+'-github')});
+    await render(loader,{files,remoteCode:main.replaceAll('1.86-github',v+'-github')});
   }
   const copies=[...files].filter(([name])=>name.includes('/rendered-'));
   assert.equal(copies.length,2);assert.ok(copies.every(([,body])=>body!==stalled));
@@ -156,5 +156,42 @@ test('freezing precipitation and partial day cells are explicit; diagnostics omi
     const data=weatherJSON();data.current.weather_code=code;data.daily.weather_code[2]=null;
     const r=await render(main,{data});has(r,'着氷');has(r,'未取得');has(r,'31木');
     assert.ok(r.record.logs.every(x=>!x.includes('35.68')&&!x.includes('テスト市')));
+  }
+});
+
+test('upcoming deadline stays visible after earlier deadlines expire',async()=>{
+  const events=[-3,-2,4].map((h,i)=>event('受付'+i+'申込期限',NOW+h*3600000,NOW+h*3600000+60000,String(i)));
+  for(const family of ['large','medium']){
+    const r=await render(loader,{events,family});
+    has(r,'受付2申込期限');
+    if(family==='large'){has(r,'期限は直近2件');has(r,'画面作成');}
+  }
+});
+test('Large shows creation time alongside a fallback warning',async()=>{
+  const r=await render(loader,{cache:main,remoteError:true});has(r,'前回コード');has(r,'画面作成');
+});
+test('completed launch survives a marker cleanup failure',async()=>{
+  const files=new Map();
+  const first=await render(loader,{files},c=>{
+    const fm=c.FileManager.local(),remove=fm.remove;
+    fm.remove=p=>{if(p.endsWith('/active-large.txt'))throw Error('cleanup');remove(p);};
+  });
+  has(first,'Schedule today');
+  const next=await render(loader,{files,now:NOW+60000});has(next,'Schedule today');
+});
+test('first migration preserves the last working legacy release',async()=>{
+  const old=main.replaceAll('1.86-github','1.85-github');
+  const r=await render(loader,{cache:old});
+  assert.equal(r.files.get('/documents/ore-dashboard-loader/rendered-100085.js'),old);
+  assert.equal(r.files.get(CACHE),main);
+});
+test('partial temperatures retain the known half',async()=>{
+  for(const key of ['temperature_2m_max','temperature_2m_min']){
+    const data=weatherJSON();data.daily[key][1]=null;
+    for(const family of ['large','medium']){
+      const r=await render(loader,{data,family});has(r,'—');
+      const other=key.endsWith('max')?'temperature_2m_min':'temperature_2m_max';
+      assert.ok(r.labels.includes(String(data.daily[other][1])));
+    }
   }
 });

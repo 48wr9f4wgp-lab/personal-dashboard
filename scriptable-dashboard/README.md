@@ -15,10 +15,14 @@ Remote main:
 
 ## Current release
 
-- Dashboard: `1.85-github`
-- Loader: `1.6`
+- Dashboard: `1.86-github`
+- Loader: `1.7`
 - Target layouts: Medium (calendar first) and Large (weather overview)
 - Preserve local `ORE_DASH_CONFIG` when updating the loader. Do not copy personal settings into this repository.
+
+### v1.86 and Loader 1.7
+
+Upcoming deadlines take priority over elapsed deadlines. Large shows creation time alongside warnings. Each available forecast temperature is shown independently. Loader 1.7 preserves the prior cached release during migration and recognizes completed runs after cleanup failure.
 
 ### v1.85 and Loader 1.6
 

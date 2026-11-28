@@ -74,9 +74,9 @@ async function main() {
     const metrics = source.slice(source.indexOf('function mediumMetrics(){'), source.indexOf('function singleText('));
     assert.equal(sha256(metrics), '26ec768e6a3d47fb0a37b96dcffc2debd2a0a4be385440f1db617bbcf6e04696');
   });
-  await test('Loader bytes match approved v1.6', () => {
+  await test('Loader bytes match v1.7', () => {
     assert.equal(sha256(fs.readFileSync(path.join(root, 'loader.js'))),
-      '786d84a7be124cd96b9e0ed7d2183462e0e93b2b59ebc5c86b57213827aa5252');
+      '553d0ef96a74905d7ac1c7e31fefdb2b2388f3f69fab33ff0d36505911d50c58');
   });
 
   const unknownLabels = [
