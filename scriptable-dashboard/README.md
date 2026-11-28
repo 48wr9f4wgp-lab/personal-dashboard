@@ -15,10 +15,17 @@ Remote main:
 
 ## Current candidate
 
-- Dashboard: `1.83-github`
-- Loader: `1.4`
+- Dashboard: `1.84-github`
+- Loader: `1.5`
 - Target layouts: Medium (calendar first) and Large (weather overview)
 - Preserve local `ORE_DASH_CONFIG` when updating the loader. Do not copy personal settings into this repository.
+
+### v1.84: isolate stalled data reads and harden Loader startup
+- Calendar queries have independent await bounds (3s widget / 5s preview), preserving successful weather and other Calendar sections. The position pipeline has an outer 4.3s/6.3s bound, with widget GPS/geocoding capped at 2.5s/1.5s. Weather has an outer 5.5s/9.7s bound and retains the previous-data fallback; a losing request cannot retry or write after its guard expires. If Timer cannot be installed, skip the unbounded operation and disclose missing data. These are JS wait bounds, not native cancellation or guaranteed OS time limits.
+- Loader v1.5 sets a small initial safety widget before storage or network work, then stages a single candidate and checks its render receipt before final publication. Download and candidate execution have separate bounds and share a 15s widget / 22s preview budget. Manual preview presentation occurs after preparation, outside the acquisition budget. Late candidate publication is ignored. Legacy cached code can be staged; a prior version may not contain the new internal guards.
+- Storage initialization/read failures do not prevent network rendering. Code cache uses verified temporary writes and move, with a separate previous slot if an earlier valid-format cache exists. No claim of native atomicity or survival of OS termination. No private settings, location permissions or Calendar records are changed.
+- Existing Loader v1.4 can run main v1.84 unchanged; full startup protection requires replacing ONLY the device-local loader body with repository Loader v1.5, preserving ORE_DASH_CONFIG. Do not delete the local cache or reinstall Scriptable. New and old native preview/widget contexts require device checks. A safety widget is best effort; iOS may kill the extension before committing a timeline.
+- Normal layout, display counts, deadline and event semantics, weather provider, and weather cache policy remain unchanged. The new startup-resilience suite uses synthetic hangs, storage faults and receipt failures; it cannot reproduce OS resource termination or actual native Timer behavior.
 
 ### v1.83: bounded weather recovery without fabricated freshness
 - Weather requests use a 4-second native idle timeout plus a 4.5-second await bound when Timer is available. Retry at most once after 250ms for transient failures. A still-running request that hits the wall bound does not overlap with a retry. Timer-unavailable runs retain the native timeout; this is not an iOS execution-time guarantee.
@@ -113,6 +120,7 @@ node scriptable-dashboard/tests/medium-deadline-title.cjs
 node scriptable-dashboard/tests/display-audit.cjs
 node scriptable-dashboard/tests/location-disclosure.cjs
 node scriptable-dashboard/tests/weather-recovery.cjs
+node scriptable-dashboard/tests/startup-resilience.cjs
 ```
 
 The tests use synthetic weather, location, Calendar and filesystem data, without contacting services or reading personal records. They cover both layouts, light/dark source warnings, calendar/date boundaries, loader recovery and render-completion checks. A JSON result is written to `scriptable-dashboard/tests/test-results.json` and is not committed.

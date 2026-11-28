@@ -5,9 +5,9 @@ process.env.TZ='Asia/Tokyo';
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const assert=require('node:assert/strict'),crypto=require('node:crypto');
 const root=path.dirname(__dirname),source=fs.readFileSync(process.argv[2]||path.join(root,'main.js'),'utf8');
-// Intentional v1.83 cached-weather provenance labels; normal dimensions/agenda remain fixed.
-// Loader remains pinned to the original v1.4 bytes. Native fit is not hash-tested.
-const baseHash={large:'d453b3582455f07ef5011588ebed106dc7ed647fc3d4b15f77b0d22e1d76e5a6',medium:'8a65a9c96577d7fbc6d82ab736d40c4c8333760c7fa1d95638cd789913358ccf',loader:'2806858b80e5333b740e2d5caea44c7bb8aa66791defb24f40fa2cb40d4d359a'};
+// Intentional v1.84 staged publication; normal dimensions/agenda remain fixed.
+// Loader is pinned to approved v1.5 bytes. Native fit is not hash-tested.
+const baseHash={large:'5efe66aa26b41a9de306999f3b00c0c8f4963a41ac1453c966932d9ef316aa1f',medium:'082bcb6f61bffe89b2a1ff2ebbf60b3073721cecc5e0144ab2b2dd5304de233b',loader:'f481f7224f98c64a3933083bda079314c35f94f0c3d311f2cb682f967d629e41'};
 const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
 const prefixEnd=source.indexOf('const fetchedAt=new Date(RUN_NOW);');
 assert.ok(prefixEnd>0,'real function prefix not found');
@@ -84,9 +84,9 @@ test('No new clock/status data is invented for a record without an explicit time
 test('Malformed session parser values fail closed',()=>{
   assert.ok(upcoming.compact);for(const value of [null,undefined,0,{},[]])assert.equal(upcoming.compact(value),null);
 });
-test('Large renderer matches intentional v1.83 weather provenance labels',()=>assert.equal(sha(source.slice(source.indexOf('// LARGE'))),baseHash.large));
-test('Medium renderer matches intentional v1.83 cache disclosure with unchanged geometry',()=>assert.equal(sha(source.slice(source.indexOf('// MEDIUM'),source.indexOf('// LARGE'))),baseHash.medium));
-test('Loader is unchanged',()=>assert.equal(sha(fs.readFileSync(path.join(root,'loader.js'))),baseHash.loader));
+test('Large renderer matches v1.84 staged publication',()=>assert.equal(sha(source.slice(source.indexOf('// LARGE'))),baseHash.large));
+test('Medium renderer matches v1.84 staged publication with unchanged geometry',()=>assert.equal(sha(source.slice(source.indexOf('// MEDIUM'),source.indexOf('// LARGE'))),baseHash.medium));
+test('Loader matches approved v1.5 bytes',()=>assert.equal(sha(fs.readFileSync(path.join(root,'loader.js'))),baseHash.loader));
 const failed=results.filter(r=>r.status==='FAIL');
 for(const result of results)console.log(result.status+' '+result.name+(result.error?'\n'+result.error:''));
 console.log(JSON.stringify({suite:'medium-deadline-title',passed:results.length-failed.length,failed:failed.length,total:results.length,limits:'Pure formatter + renderer hashes; not native iOS text measurement'}));

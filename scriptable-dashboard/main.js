@@ -1,8 +1,8 @@
-// 俺専用ダッシュボード v1.83-github
+// 俺専用ダッシュボード v1.84-github
 // Remote main for Scriptable loader.
 // IMPORTANT: Script.complete() は loader 側で呼ぶ。
 
-const VERSION = "1.83-github";
+const VERSION = "1.84-github";
 
 const USER = globalThis.ORE_DASH_CONFIG || {};
 const RUN_NOW = new Date();
@@ -84,17 +84,52 @@ function boundedCall(start,milliseconds){
     }catch(_){finish({ok:false,reason:"failed"});}
   });
 }
-async function getPosition(){
-  const fallback=reason=>({ok:false,cityOK:false,city:normalize(CFG.fallbackCity)||"予備地点",
+// Bound independent reads so one stalled native API does not hide the others.
+function componentGuard(label,start,ms){
+  return new Promise(resolve=>{
+    let done=false,timer=null;
+    const active=()=>!done&&(typeof __ORE_ACTIVE__!=="function"||__ORE_ACTIVE__());
+    const finish=(ok,value,reason)=>{
+      if(done)return;
+      done=true;try{if(timer)timer.invalidate();}catch(_){}
+      if(!ok)console.log("[component] "+label+"="+reason);
+      resolve({ok,value,reason});
+    };
+    try{
+      if(typeof Timer==="undefined"||typeof Timer.schedule!=="function"){
+        finish(false,null,"timer-unavailable");return;
+      }
+      timer=Timer.schedule(ms,false,()=>finish(false,null,"timeout"));
+      if(!active()){finish(false,null,"failed");return;}
+      Promise.resolve(start(active)).then(value=>finish(true,value,"ok"),()=>finish(false,null,"failed"));
+    }catch(_){finish(false,null,"failed");}
+  });
+}
+async function calendarRead(start,end,label){
+  const result=await componentGuard(label,()=>CalendarEvent.between(start,end),config.runsInWidget?3000:5000);
+  if(!result.ok||!Array.isArray(result.value))throw new Error("Calendar unavailable");
+  return result.value;
+}
+function fallbackPosition(reason){
+  return {ok:false,cityOK:false,city:normalize(CFG.fallbackCity)||"予備地点",
     lat:coordinateOrNull(CFG.fallbackLat,-90,90),lon:coordinateOrNull(CFG.fallbackLon,-180,180),
-    reason,locationReason:reason,geocodeReason:"not-requested"});
+    reason,locationReason:reason,geocodeReason:"not-requested"};
+}
+function publishDashboard(widget,family){
+  if(typeof __ORE_STAGE__==="function"){__ORE_STAGE__(widget,family);return;}
+  if(config.runsInWidget){Script.setWidget(widget);return;}
+  return family==="large"?widget.presentLarge():widget.presentMedium();
+}
+async function getPosition(active=()=>true){
+  const fallback=fallbackPosition;
   const result=await boundedCall(()=>{
     Location.setAccuracyToThreeKilometers();return Location.current();
-  },4000);
+  },config.runsInWidget?2500:4000);
   if(!result.ok)return fallback(result.reason);
+  if(!active())return fallback("timeout");
   const loc=result.value||{},lat=coordinateOrNull(loc.latitude,-90,90),lon=coordinateOrNull(loc.longitude,-180,180);
   if(lat===null||lon===null)return fallback("invalid-coordinates");
-  const geocode=await boundedCall(()=>Location.reverseGeocode(lat,lon,"ja_JP"),2000);
+  const geocode=await boundedCall(()=>Location.reverseGeocode(lat,lon,"ja_JP"),config.runsInWidget?1500:2000);
   const place=geocode.ok&&Array.isArray(geocode.value)?geocode.value[0]:null;
   const city=place&&((typeof place.locality==="string"?normalize(place.locality):"")||(typeof place.subLocality==="string"?normalize(place.subLocality):""));
   const geocodeReason=!geocode.ok?geocode.reason:!place?"empty-result":city?"ok":"name-missing";
@@ -328,13 +363,14 @@ function weatherFetchLog(result){
   const caches=new Set(["unused","missing","hit","expired","location-mismatch","invalid-position","invalid-cache","read-failed"]);
   const saves=new Set(["not-attempted","saved","not-eligible","unavailable","too-large","write-failed"]);
   console.log("[weather-fetch] source="+(["network","cache","none"].includes(result.source)?result.source:"none")+
-    " attempts="+(Number.isInteger(result.attempts)?result.attempts:0)+
+    " attempts="+(Number.isInteger(result.attempts)?result.attempts:"unknown")+
     " reason="+(reasons.has(result.reason)?result.reason:"invalid-data")+
     " http="+(Number.isInteger(result.status)?result.status:"none")+
     " cache="+(caches.has(result.cache)?result.cache:"unused")+
     " save="+(saves.has(result.save)?result.save:"not-attempted"));
 }
-async function getWeather(pos){
+async function getWeather(pos,active=()=>true){
+  if(!active())return weatherUnavailable("time-budget");
   if(weatherLocationKey(pos)===null){
     weatherFetchLog({source:"none",attempts:0,reason:"invalid-position"});
     return weatherUnavailable("invalid-position");
@@ -344,6 +380,7 @@ async function getWeather(pos){
   for(let attempt=0;attempt<2;attempt++){
     attempts++;
     const response=await weatherRequest(url);
+    if(!active())return weatherUnavailable("time-budget");
     if(response.ok){
       const weather=parseWeatherPayload(response.data);
       if(usableWeather(weather)){
@@ -357,7 +394,9 @@ async function getWeather(pos){
     }else last=response;
     if(attempt!==0||!last.retryable)break;
     await weatherRetryPause();
+    if(!active())return weatherUnavailable("time-budget");
   }
+  if(!active())return weatherUnavailable("time-budget");
   const cached=readWeatherCache(pos);
   weatherFetchLog({source:cached.weather?"cache":"none",attempts,reason:last.reason,status:last.status,cache:cached.reason});
   if(cached.weather){cached.weather.fetchFailure=last.reason;return cached.weather;}
@@ -383,7 +422,7 @@ async function getEvents(){
     const now=new Date(RUN_NOW);
     // Use the same calendar-day snapshot as the header and upcoming query.
     // A slow location request can cross midnight before this read starts.
-    const list=await CalendarEvent.between(dayStart(now),addDays(dayStart(now),1));
+    const list=await calendarRead(dayStart(now),addDays(dayStart(now),1),"calendar-today");
     const seen=new Set();
 
     const all=list
@@ -431,7 +470,7 @@ async function getImportantDeadlines(){
   try{
     const now=new Date(RUN_NOW);
     const endSearch=addDays(now,CFG.deadlineLookAheadDays);
-    const es=await CalendarEvent.between(dayStart(now),endSearch);
+    const es=await calendarRead(dayStart(now),endSearch,"calendar-deadlines");
     out.ok=true;
 
     const seen=new Set();
@@ -582,7 +621,7 @@ async function getUpcomingNext(ann){
   let calendarOK=false;
 
   try{
-    const es=await CalendarEvent.between(start,end);
+    const es=await calendarRead(start,end,"calendar-future");
     calendarOK=true;
     for(const e of es){
       const d=new Date(e.startDate);
@@ -937,7 +976,16 @@ const fetchedAt=new Date(RUN_NOW);
 // Calendar reads do not depend on GPS/geocoding and start immediately.
 const eventsPromise=getEvents(),deadlinePromise=getImportantDeadlines();
 const ann=anniversary(),upcomingPromise=getUpcomingNext(ann);
-const positionPromise=getPosition(),weatherPromise=positionPromise.then(pos=>getWeather(pos));
+const positionPromise=componentGuard("position",active=>getPosition(active),config.runsInWidget?4300:6300)
+  .then(result=>result.ok?result.value:fallbackPosition(result.reason));
+const weatherPromise=positionPromise.then(async pos=>{
+  const result=await componentGuard("weather",active=>getWeather(pos,active),config.runsInWidget?5500:9700);
+  if(result.ok)return result.value;
+  const cached=readWeatherCache(pos);
+  weatherFetchLog({source:cached.weather?"cache":"none",attempts:result.reason==="timer-unavailable"?0:null,reason:"time-budget",cache:cached.reason});
+  if(cached.weather){cached.weather.fetchFailure=result.reason;return cached.weather;}
+  return weatherUnavailable("time-budget");
+});
 const [position,W,eventsData,deadlineData,upcomingData]=await Promise.all([
   positionPromise,weatherPromise,eventsPromise,deadlinePromise,upcomingPromise
 ]);
@@ -1154,7 +1202,7 @@ if(resolveFamily()==="medium"){
   mw.addSpacer();
   mw.refreshAfterDate=nextRefresh();
   console.log("[dashboard] "+VERSION+" medium; budget="+budget+"pt; loader="+(runtime.codeSource||"unknown")+"; "+state.issues.join(","));
-  if(config.runsInWidget)Script.setWidget(mw);else await mw.presentMedium();
+  await publishDashboard(mw,"medium");
   return renderReceipt();
 }
 
@@ -1382,5 +1430,5 @@ console.log("[weather] source=open-meteo-best-match cell=nearest city="+position
   " reason="+weatherDisplayReason+" precip="+String(W.currentPrecip)+" rain="+String(W.currentRain)+
   " showers="+String(W.currentShowers)+" snow="+String(W.currentSnowfall));
 console.log("[dashboard] "+VERSION+" large; budgetMax="+largeBudget+"pt; stateBudgetBound="+largeCurrentBudget+"pt; loader="+(runtime.codeSource||"unknown")+"; "+largeState.issues.join(","));
-if(config.runsInWidget)Script.setWidget(w);else await w.presentLarge();
+await publishDashboard(w,"large");
 return renderReceipt();
