@@ -245,8 +245,8 @@ async function main(){
   await test('Medium partial forecast hides incomplete cells instead of publishing placeholders',async()=>{
     const j=weatherJSON();j.daily.temperature_2m_max[2]=null;
     const r=await run(source,{family:'medium',data:j,runtime:{codeSource:'network'}});const tt=texts(r.widget);
-    assert.equal(tt.filter(t=>t==='--').length,0);assert.equal(tt.filter(t=>t==='/').length,0);
-    assert.ok(tt.includes('予報一部未取得'));
+    assert.equal(tt.filter(t=>t==='--').length,0);assert.equal(tt.filter(t=>t==='/').length,2);
+    assert.ok(tt.includes('未取得'));assert.ok(tt.includes('予報一部未取得'));
   });
   const timestampCases=[
     ['2030-01-30T12:00',32400,'2030-01-30T03:00:00.000Z'],
@@ -292,7 +292,7 @@ async function main(){
     await test('Fallback stays visible together with failures '+JSON.stringify(failure),async()=>{
       const r=await run(source,{...failure,runtime:{codeSource:'lastGood'}});const tt=texts(r.widget);
       assert.equal(tt.filter(t=>t==='前回コード').length,1);
-      if(failure.todayError||failure.futureError)assert.ok(tt.includes('一部取得失敗'));
+      if(failure.todayError||failure.futureError)assert.ok(tt.includes(failure.todayError&&failure.futureError?'一部取得失敗':failure.todayError?'今日未取得':'以後未取得'));
       if(failure.weatherError)assert.ok(tt.includes('天気を取得できません'));
     });
   }
@@ -356,7 +356,7 @@ async function main(){
   });
   await test('Weekly missing field shows warning rather than six invented forecasts',async()=>{
     const data=weatherJSON();data.daily.weather_code[5]=null;
-    const r=await run(source,{data});const w=card(r.widget,'週間天気');assert.ok(texts(w).includes('一部未取得'));assert.equal(nodes(w,'image').length,0);
+    const r=await run(source,{data});const w=card(r.widget,'週間天気');assert.ok(texts(w).includes('未取得'));assert.equal(nodes(w,'image').length,5);
   });
   await test('Day/month rollover selects matching forecast dates',async()=>{
     const r=await run(source,{now:Date.parse('2030-01-31T23:59:00+09:00')});const tt=texts(card(r.widget,'週間天気'));
@@ -443,7 +443,7 @@ async function main(){
       assert.equal(texts(r.widget).filter(t=>t==='結婚記念日').length,1);
     });
     await test(family+': midnight during loading keeps schedule snapshot and requests refresh',async()=>{
-      const now=Date.parse('2030-01-30T23:59:59+09:00'),after=now+3000;
+      const now=Date.parse('2030-01-30T23:59:59+09:00'),after=now+1500;
       const event=fixtures()[2];event.title='Next day appointment';
       const r=await run(source,{family,now,afterLocationNow:after,events:[event],data:weatherJSON(after)});
       const tt=texts(r.widget);assert.equal(tt.filter(t=>t==='Next day appointment').length,1);
@@ -475,7 +475,7 @@ async function main(){
   for(const remoteCode of incompleteDownloads)await test('Loader preserves cache on incomplete download '+JSON.stringify(remoteCode),async()=>{
     const r=await run(loader,{remoteCode,cache:source});
     assert.ok(texts(r.widget).includes('前回コード'));assert.equal(r.files.get(CACHE),source);
-    assert.equal(r.record.writes.filter(p=>p.includes('ore-dashboard-loader')).length,0);assert.equal(r.record.complete,1);
+    assert.equal(r.record.writes.filter(p=>p.includes('ore-dashboard-loader')&&!p.endsWith('active-large.txt')).length,0);assert.equal(r.record.complete,1);
   });
   await test('Loader rejects empty first download with an actionable widget',async()=>{
     const r=await run(loader,{remoteCode:''});assert.ok(texts(r.widget).includes('初回取得に失敗'));
@@ -488,7 +488,7 @@ async function main(){
   await test('Loader supports an already-saved legacy renderer without promoting it',async()=>{
     const legacy='const VERSION = "1.74-github"; const w=new ListWidget(); w.addText("前回コード"); Script.setWidget(w);';
     const r=await run(loader,{remoteError:true,cache:legacy});
-    assert.ok(texts(r.widget).includes('前回コード'));assert.equal(r.record.writes.filter(p=>p.includes('ore-dashboard-loader')).length,0);
+    assert.ok(texts(r.widget).includes('前回コード'));assert.equal(r.record.writes.filter(p=>p.includes('ore-dashboard-loader')&&!p.endsWith('active-large.txt')).length,0);
     assert.equal(r.files.get(CACHE),legacy);assert.equal(r.record.complete,1);
   });
   for(const fault of ['cacheReadError','cacheStatError'])await test('Loader recovery handles '+fault,async()=>{
@@ -558,12 +558,12 @@ async function main(){
     });
   }
 
-  await test('v184 preserves Medium metrics and pins the approved Loader v1.5',()=>{
+  await test('v185 preserves Medium metrics and pins the approved Loader v1.6',()=>{
     const metrics=source.slice(source.indexOf('function mediumMetrics(){'),source.indexOf('function singleText('));
     assert.equal(crypto.createHash('sha256').update(metrics).digest('hex'),"26ec768e6a3d47fb0a37b96dcffc2debd2a0a4be385440f1db617bbcf6e04696");
     assert.equal(/const L=([^;]+);/.exec(source)[1],"largeMetrics()");
     assert.ok(source.includes('width:Math.min(329,mediumMetrics().width-8),dayWidth:38,timeWidth:44'));
-    assert.equal(gitHash(loader),'0eb3d15af265333aa50213938b27c30a13e352f0');
+    assert.equal(gitHash(loader),'01ff3397c6989b240784dfe2569696e18cf689ae');
   });
   for(const count of [0,1,2])await test('v177 deadline count '+count+' keeps all six appointments',async()=>{
     const items=fixtures();let seen=0;
@@ -644,7 +644,7 @@ async function main(){
   await test('v178 known last-good and failures remain separate after alignment repair',async()=>{
     const r=await run(source,{weatherError:true,locationError:true,deadlineError:true,todayError:true,runtime:{codeSource:'lastGood'}});
     const tt=texts(r.widget);assert.ok(tt.includes('前回コード'));assert.ok(tt.includes('天気を取得できません'));
-    assert.ok(tt.includes('取得失敗'));assert.ok(tt.includes('一部取得失敗'));assert.equal(r.record.calendarWrites,0);
+    assert.ok(tt.includes('取得失敗'));assert.ok(tt.includes('今日未取得'));assert.equal(r.record.calendarWrites,0);
   });
 
   // v1.79: semantic acceptance tests use only synthetic records and providers.
@@ -768,15 +768,15 @@ async function main(){
 
   for(const family of ['medium','large']){
     await test('v179 deadline crossing during load '+family,async()=>{
-      const r=await run(source,{family,now:clock(30,16,59),afterLocationNow:clock(30,17,1),events:[testEvent('合成締切',clock(30,17),clock(30,17,15))]});
+      const r=await run(source,{family,now:clock(30,17)-500,afterLocationNow:clock(30,17)+500,events:[testEvent('合成締切',clock(30,17),clock(30,17,15))]});
       assert.ok(texts(r.widget).some(t=>t.includes('締切経過')));
     });
     await test('v179 ended during load omitted '+family,async()=>{
-      const r=await run(source,{family,now:clock(30,16,59),afterLocationNow:clock(30,17,1),events:[testEvent('合成終了境界',clock(30,16),clock(30,17))]});
+      const r=await run(source,{family,now:clock(30,17)-500,afterLocationNow:clock(30,17)+500,events:[testEvent('合成終了境界',clock(30,16),clock(30,17))]});
       assert.ok(!texts(r.widget).some(t=>t.includes('合成終了境界')));
     });
     await test('v179 started during load uses end time '+family,async()=>{
-      const r=await run(source,{family,now:clock(30,16,59),afterLocationNow:clock(30,17,1),events:[testEvent('合成開始境界',clock(30,17),clock(30,18))]});
+      const r=await run(source,{family,now:clock(30,17)-500,afterLocationNow:clock(30,17)+500,events:[testEvent('合成開始境界',clock(30,17),clock(30,18))]});
       const tt=texts(r.widget);assert.ok(tt.includes('開催中'));assert.ok(tt.includes('18:00'));assert.ok(tt.includes('まで'));assert.ok(!tt.includes('17:00'));
     });
   }

@@ -73,7 +73,7 @@ async function mainTest(){
  });
  await test('Time budget exhausted refuses late candidate',async()=>{
   const e=await run(loader,{cache:main},x=>{const n=x.context.Date.now();x.context.Request.prototype.loadString=async()=>{x.context.Date.now=()=>n+16000;return main;};});
-  full(e);has(e,'ダッシュボード起動失敗');assert.ok(e.record.logs.includes('[loader] network-render=budget-exhausted'));assert.equal(e.files.get(CACHE),main);
+  full(e);has(e,'ダッシュボード起動失敗');assert.ok(e.record.logs.includes('[loader] download=timeout')&&e.record.logs.includes('[loader] lastGood-render=budget-exhausted'));assert.equal(e.files.get(CACHE),main);
  });
  await test('Legacy cached code is staged, not published directly',async()=>{
   const old='const VERSION="1.74-github"; const w=new ListWidget();w.addText("前回コード");Script.setWidget(w);';

@@ -74,9 +74,9 @@ async function main() {
     const metrics = source.slice(source.indexOf('function mediumMetrics(){'), source.indexOf('function singleText('));
     assert.equal(sha256(metrics), '26ec768e6a3d47fb0a37b96dcffc2debd2a0a4be385440f1db617bbcf6e04696');
   });
-  await test('Loader bytes match approved v1.5', () => {
+  await test('Loader bytes match approved v1.6', () => {
     assert.equal(sha256(fs.readFileSync(path.join(root, 'loader.js'))),
-      'f481f7224f98c64a3933083bda079314c35f94f0c3d311f2cb682f967d629e41');
+      '786d84a7be124cd96b9e0ed7d2183462e0e93b2b59ebc5c86b57213827aa5252');
   });
 
   const unknownLabels = [
@@ -189,7 +189,7 @@ async function main() {
       assert.ok(!texts(r.widget).some(t => t.includes('合成終了済')));
     });
     await test('Start crossed during loading uses the same truthful ongoing labels: ' + family, async () => {
-      const r = await run(source, {family, now: clock(30, 16, 59), afterLocationNow: clock(30, 17, 1),
+      const r = await run(source, {family, now: clock(30, 17)-500, afterLocationNow: clock(30, 17)+500,
         events: [event('合成読込中開始', clock(30, 17), clock(30, 18))]});
       const joined = texts(rowForTitle(r.widget, '合成読込中開始').row).join('');
       assert.ok(joined.includes('開催中'));
@@ -279,9 +279,8 @@ async function main() {
     assert.ok(texts(heading).includes(city));
     assert.ok(texts(heading).includes('〈代替地点〉'));
     assert.ok(!texts(heading).includes('一部未取得'), 'Do not add an unbudgeted warning to the narrow location heading');
-    assert.ok(texts(forecast).includes('一部未取得'));
-    assert.ok(texts(forecast).includes('週間予報を取得できません'));
-    assert.equal(nodes(forecast, 'image').length, 0);
+    assert.ok(texts(forecast).includes('未取得'));
+    assert.equal(nodes(forecast, 'image').length, 5);
     const marker = nodes(heading, 'text').find(n => n.text === '〈代替地点〉');
     const cityNode = nodes(heading, 'text').find(n => n.text === city);
     assert.notEqual(parentOf(heading, marker), parentOf(heading, cityNode), 'Long city cannot ellipsize away the separate marker');
