@@ -1,0 +1,160 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const root = path.join(__dirname, '..');
+const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+const loader = fs.readFileSync(path.join(root, 'loader.js'), 'utf8');
+const fixture = fs.readFileSync(path.join(__dirname, 'regression.cjs'),'utf8');
+const helpers = new Function('require','__dirname',
+  fixture.slice(0,fixture.indexOf('async function main(){'))+'\nreturn {env,texts,weatherJSON,NOW,CACHE};')(require,__dirname);
+const {env,texts,weatherJSON,NOW,CACHE} = helpers;
+const previous = '/documents/ore-dashboard-loader/main.previous.js';
+const stalled = 'const VERSION="1.86-github"; await new Promise(()=>{});';
+const never = () => new Promise(()=>{});
+const flush = () => new Promise(resolve=>setImmediate(resolve));
+
+async function render(code, opts={}, inject=()=>{}, horizon=30000) {
+  const e=env(opts);
+  const c=e.context;
+  const tasks=[];
+  let time=0, error, done=false;
+  const base=opts.now??NOW;
+  c.Date=class extends Date{
+    constructor(...args){super(...(args.length?args:[base+time]));}
+    static now(){return base+time;}
+  };
+  function schedule(ms, fn){
+    const task={at:time+ms,fn,active:true};tasks.push(task);
+    return {invalidate(){task.active=false;}};
+  }
+  c.Timer.schedule=(ms,repeat,fn)=>schedule(ms,fn);
+  const delay=(ms,value)=>new Promise(resolve=>schedule(ms,()=>resolve(value)));
+  const fm=c.FileManager.local();
+  fm.listContents=dir=>[...e.files.keys()].filter(p=>p.startsWith(dir+'/')).map(p=>p.slice(dir.length+1));
+  const exists=fm.fileExists;
+  fm.fileExists=p=>exists(p)||fm.listContents(p).length>0;
+  inject(c,delay,e);
+  new vm.Script('(async function(){\n'+code+'\n})()').runInContext(c,{timeout:2000})
+    .then(()=>{done=true;},ex=>{error=ex;});
+  await flush();
+  while(true){
+    tasks.sort((a,b)=>a.at-b.at);
+    const i=tasks.findIndex(t=>t.active&&t.at<=horizon);
+    if(i<0)break;
+    const [task]=tasks.splice(i,1);time=task.at;task.fn();await flush();
+  }
+  if(error)throw error;
+  const widget=e.record.published.at(-1)||e.record.presented.at(-1)?.widget;
+  return {...e,done,labels:widget?texts(widget):[]};
+}
+function event(title,start,end,id){
+  return {title,startDate:new Date(start),endDate:new Date(end),isAllDay:false,
+    calendar:{title:'Synthetic',identifier:id},identifier:id};
+}
+function has(r,text){assert.ok(r.labels.some(label=>label.includes(text)),text);}
+
+test('an interrupted widget completes its next scheduled run without network or timers',async()=>{
+  const files=new Map();
+  const stall=c=>{c.Timer.schedule=()=>({invalidate(){}});c.Request.prototype.loadString=never;};
+  const first=await render(loader,{files},stall);
+  assert.equal(first.done,false);
+  const retry=await render(loader,{files,now:NOW+60000},stall);
+  assert.equal(retry.done,true);assert.equal(retry.record.complete,1);
+  assert.equal(retry.record.requests.length,0);has(retry,'前回の更新が中断');has(retry,'1月30日');
+  const recovered=await render(loader,{files,now:NOW+120000});
+  has(recovered,'Schedule today');assert.equal(recovered.record.complete,1);
+});
+test('slow network candidate leaves time for healthy cached code',async()=>{
+  const r=await render(loader,{cache:main},(c,delay)=>{
+    c.Request.prototype.loadString=()=>delay(3200,stalled);
+    c.Location.current=()=>delay(2300,{latitude:35,longitude:139});
+    c.Location.reverseGeocode=()=>delay(1000,[{locality:'Synthetic'}]);
+  });
+  has(r,'前回コード');has(r,'Schedule today');assert.equal(r.record.complete,1);
+});
+test('primary stall leaves a running previous generation time to finish',async()=>{
+  const files=new Map([[CACHE,stalled],[previous,main]]);
+  const r=await render(loader,{files},(c,delay)=>{
+    c.Request.prototype.loadString=never;
+    c.Location.current=()=>delay(2200,{latitude:35,longitude:139});
+  });
+  has(r,'前回コード');has(r,'Schedule today');
+});
+test('late native results cannot publish or save expired candidate or weather',async()=>{
+  const r=await render(loader,{},(c,delay)=>{
+    const schedule=c.Timer.schedule;
+    c.Timer.schedule=(ms,repeat,fn)=>schedule(ms+12000,repeat,fn);
+    c.Request.prototype.loadString=()=>delay(3000,main);
+    c.Location.current=()=>delay(12500,{latitude:35,longitude:139});
+  });
+  assert.equal(r.done,true);assert.equal(r.files.has(CACHE),false);
+  assert.ok(![...r.files.keys()].some(k=>k.includes('/model-')));
+  assert.ok(!r.labels.includes('Schedule today'));
+});
+test('manual family resolves consistently regardless of capitalization',async()=>{
+  const r=await render(loader,{preview:true},c=>{c.args.queryParameters.family='LARGE';});
+  assert.equal(r.record.presented[0].family,'large');has(r,'Schedule today');
+});
+test('only successfully rendered code is kept in the two newest generation files',async()=>{
+  const files=new Map([[CACHE,stalled]]);
+  for(const v of ['1.85','1.86','1.87']){
+    await render(loader,{files,remoteCode:main.replaceAll('1.85-github',v+'-github')});
+  }
+  const copies=[...files].filter(([name])=>name.includes('/rendered-'));
+  assert.equal(copies.length,2);assert.ok(copies.every(([,body])=>body!==stalled));
+  const r=await render(loader,{files,remoteCode:main});
+  assert.equal(r.context.ORE_DASH_RUNTIME.version,'1.87-github');has(r,'前回コード');
+});
+test('separate Calendar records survive at equal times, including deadlines',async()=>{
+  for(const [title,offset] of [['Synthetic event',3600000],['Synthetic event',86400000],['合成提出期限',86400000]]){
+    const start=NOW+offset, events=['a','b'].map(id=>event(title,start,start+1000,id));
+    const r=await render(main,{events});
+    assert.equal(r.labels.filter(t=>t===title).length,2);
+  }
+});
+test('the seventh appointment fills the row when six previous events end during acquisition',async()=>{
+  const events=Array.from({length:6},(_,i)=>event('ending'+i,NOW-60000,NOW+100+i,'c'));
+  events.push(event('still active',NOW+600000,NOW+660000,'d'));
+  const r=await render(main,{events},(c,delay)=>{c.Request.prototype.loadJSON=()=>delay(1500,weatherJSON());});
+  has(r,'still active');assert.ok(!r.labels.includes('直近の予定なし'));
+});
+test('deadline cleanup keeps the session date and explicit unknown time in both layouts',async()=>{
+  for(const family of ['large','medium']){
+    const events=[event('合成講習：受講申込期限（1/30回）',NOW+60000,NOW+120000,'a')];
+    has(await render(main,{family,events}),'1/30回');
+    const tomorrow=Date.parse('2030-01-31T00:00:00+09:00');
+    const unknown=await render(main,{family,events:[event('合成申込期限【時刻未発表】',tomorrow,tomorrow+1000,'b')]});
+    has(unknown,'未定');assert.ok(!unknown.labels.some(x=>x.includes('00:00')));
+  }
+});
+test('a damaged six-day cache is rejected and an older valid model cannot displace a newer one',async()=>{
+  const files=new Map();
+  await render(main,{files});
+  const target=[...files.keys()].find(p=>p.includes('/model-'));assert.ok(target);
+  const older=await render(main,{files,now:NOW+60000,data:weatherJSON(NOW-900000)});
+  has(older,'前回 12:00推定');
+  const offline=await render(main,{files,now:NOW+120000,weatherError:true});
+  has(offline,'前回 12:00推定');
+  const damaged=JSON.parse(files.get(target));damaged.payload.daily.temperature_2m_min[5]=null;
+  files.set(target,JSON.stringify(damaged));
+  const r=await render(main,{files,weatherError:true});has(r,'天気を取得できません');
+});
+test('local weather date and units survive timezone and midnight boundaries',async()=>{
+  const now=Date.parse('2030-01-30T23:59:59+09:00');
+  const crossed=await render(main,{now},(c,delay)=>{c.Request.prototype.loadJSON=()=>delay(1500,weatherJSON(now+1500));});
+  has(crossed,'1/31降水');has(crossed,'1/31 00:00推定');assert.ok(!crossed.labels.includes('今日降水92%'));
+  const data=weatherJSON();data.current.time='2030-01-30T03:00Z';
+  has(await render(main,{data}),'12:00推定');
+  data.current_units={temperature_2m:'°F'};
+  has(await render(main,{data}),'天気を取得できません');
+});
+test('freezing precipitation and partial day cells are explicit; diagnostics omit locations',async()=>{
+  for(const code of [56,57,66,67]){
+    const data=weatherJSON();data.current.weather_code=code;data.daily.weather_code[2]=null;
+    const r=await render(main,{data});has(r,'着氷');has(r,'未取得');has(r,'31木');
+    assert.ok(r.record.logs.every(x=>!x.includes('35.68')&&!x.includes('テスト市')));
+  }
+});

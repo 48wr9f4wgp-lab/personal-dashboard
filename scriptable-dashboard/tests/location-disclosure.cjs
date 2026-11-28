@@ -46,7 +46,7 @@ async function main(){
   if(kind==='unknown-city'){assert.ok(texts(r.widget).includes('現在地・地名不明'));assert.ok(!texts(r.widget).includes('〈代替地点〉'));}
   else assert.ok(texts(r.widget).includes('合成テスト市'));
   if(kind==='weatherError')assert.ok(texts(header).includes('天気を取得できません'));
-  if(kind==='partial'){const f=card(r.widget,'週間天気');assert.equal(nodes(f,'image').length,0);assert.ok(texts(f).includes('週間予報を取得できません'));}
+  if(kind==='partial'){const f=card(r.widget,'週間天気');assert.equal(nodes(f,'image').length,5);assert.ok(texts(f).includes('未取得'));}
  });
  const stages=[
   ['success',{},'current','ok','ok'],['GPS rejection',{locationError:true},'fallback','failed','not-requested'],

@@ -1,8 +1,8 @@
-// 俺専用ダッシュボード v1.84-github
+// 俺専用ダッシュボード v1.85-github
 // Remote main for Scriptable loader.
 // IMPORTANT: Script.complete() は loader 側で呼ぶ。
 
-const VERSION = "1.84-github";
+const VERSION = "1.85-github";
 
 const USER = globalThis.ORE_DASH_CONFIG || {};
 const RUN_NOW = new Date();
@@ -39,7 +39,7 @@ const C = {
   weakCard:Color.dynamic(new Color("#FFFFFF",0.96),new Color("#1C1C1E",0.96))
 };
 
-function icon(stack,name,color,size=12){const sf=SFSymbol.named(name)||SFSymbol.named("questionmark.circle");sf.applyFont(Font.systemFont(size));const i=stack.addImage(sf.image);i.imageSize=new Size(size,size);i.tintColor=color;return i;}
+function icon(stack,name,color,size=12){const sf=SFSymbol.named(name)||SFSymbol.named("questionmark.circle");if(!sf)return singleText(stack,"?",Font.systemFont(size),color);sf.applyFont(Font.systemFont(size));const i=stack.addImage(sf.image);i.imageSize=new Size(size,size);i.tintColor=color;return i;}
 function normalize(v){return v?String(v).replace(/\s+/g," ").trim():"";}
 function shorten(v,n){
   v=normalize(v);
@@ -61,6 +61,15 @@ function addDays(d,n){const x=new Date(d);x.setDate(x.getDate()+n);return x;}
 function daysBetween(a,b){return Math.round((dayStart(b)-dayStart(a))/86400000);}
 function relativeDay(d){const n=daysBetween(RUN_NOW,d);if(n<0)return Math.abs(n)+"日超過";if(n===0)return "今日";if(n===1)return "明日";return "あと"+n+"日";}
 function realEventEnd(e){const d=new Date(e.endDate);if(e.isAllDay)d.setMilliseconds(d.getMilliseconds()-1);return d;}
+function eventKey(event){
+  const start=+new Date(event.startDate);
+  const calendar=event.calendar?.identifier||calName(event);
+  const id=event.identifier||[normalize(event.title).toLowerCase(),+new Date(event.endDate),!!event.isAllDay];
+  return JSON.stringify([calendar,id,start]);
+}
+function validEvent(e){
+  return !!e&&e.startDate!=null&&e.endDate!=null&&Number.isFinite(+new Date(e.startDate))&&Number.isFinite(+new Date(e.endDate));
+}
 function calName(x){return x.calendar&&x.calendar.title?normalize(x.calendar.title):"";}
 function mkCard(p){const c=p.addStack();c.layoutVertically();c.backgroundColor=C.card;c.cornerRadius=14;c.setPadding(10,11,10,11);return c;}
 function section(p,symbol,title,color){const r=p.addStack();r.centerAlignContent();icon(r,symbol,color,12);r.addSpacer(5);const t=r.addText(title);t.font=Font.boldSystemFont(12);t.textColor=C.text;return r;}
@@ -88,7 +97,8 @@ function boundedCall(start,milliseconds){
 function componentGuard(label,start,ms){
   return new Promise(resolve=>{
     let done=false,timer=null;
-    const active=()=>!done&&(typeof __ORE_ACTIVE__!=="function"||__ORE_ACTIVE__());
+    const expiresAt=Date.now()+ms;
+    const active=()=>!done&&Date.now()<expiresAt&&(typeof __ORE_ACTIVE__!=="function"||__ORE_ACTIVE__());
     const finish=(ok,value,reason)=>{
       if(done)return;
       done=true;try{if(timer)timer.invalidate();}catch(_){}
@@ -101,7 +111,7 @@ function componentGuard(label,start,ms){
       }
       timer=Timer.schedule(ms,false,()=>finish(false,null,"timeout"));
       if(!active()){finish(false,null,"failed");return;}
-      Promise.resolve(start(active)).then(value=>finish(true,value,"ok"),()=>finish(false,null,"failed"));
+      Promise.resolve(start(active)).then(value=>active()?finish(true,value,"ok"):finish(false,null,"timeout"),()=>finish(false,null,"failed"));
     }catch(_){finish(false,null,"failed");}
   });
 }
@@ -172,7 +182,8 @@ function weatherFailureText(weather){
 }
 function dailyRainLabel(weather){
   const rain=precipitationProbabilityOrNull(weather.rain);
-  const label=weather.fromCache?"前回降水":"今日降水";
+  const otherDay=weather.localDate&&weather.localDate!==isoDay(RUN_NOW);
+  const label=(weather.fromCache?"前回":otherDay?"":"今日")+(otherDay?fmtDate(parseISODate(weather.localDate)):"")+"降水";
   return rain===null?label+"不明":label+Math.round(rain)+"%";
 }
 function scheduleFailureText(events,future){
@@ -201,10 +212,15 @@ function parseWeatherPayload(j,receivedAt=new Date()){
   const missing=weatherUnavailable("invalid-data");
   try{
     if(!j||typeof j!=="object"||Array.isArray(j)||j.error||!j.current||typeof j.current!=="object"||Array.isArray(j.current))return missing;
+    const expectedUnits={temperature_2m:"°C",temperature_2m_max:"°C",temperature_2m_min:"°C",precipitation_probability_max:"%"};
+    for(const units of [j.current_units,j.daily_units]){
+      if(units&&Object.keys(expectedUnits).some(k=>units[k]!=null&&units[k]!==expectedUnits[k]))return missing;
+    }
     const rawOffset=numberOrNull(j.utc_offset_seconds);
     const offset=rawOffset!==null&&Number.isInteger(rawOffset)&&Math.abs(rawOffset)<=14*3600?rawOffset:null;
     const localDate=offset===null?isoDay(receivedAt):new Date(receivedAt.getTime()+offset*1000).toISOString().slice(0,10);
     const validAt=weatherTimestamp(j.current.time,offset);
+    const localStamp=validAt&&offset!==null?new Date(+validAt+offset*1000).toISOString().slice(0,19):String(j.current.time||"");
     const ageMs=validAt?receivedAt.getTime()-validAt.getTime():null;
     const stale=ageMs!==null&&ageMs>WEATHER_MAX_AGE_MS;
     const timeUnverified=validAt===null||offset===null||(ageMs!==null&&ageMs < -WEATHER_FUTURE_TOLERANCE_MS);
@@ -233,7 +249,7 @@ function parseWeatherPayload(j,receivedAt=new Date()){
     return {ok:temp!==null&&code!==null,partial,stale,timeUnverified,temp,code:code===null?-1:code,isDay,
       currentPrecip,currentRain,currentShowers,currentSnowfall,
       max:first.max??null,min:first.min??null,rain:first.rain??null,daily,localDate,
-      validAt,receivedAt,sourceTime:String(j.current.time||""),sourceLocalDate:String(j.current.time||"").slice(0,10),
+      validAt,receivedAt,sourceTime:localStamp,sourceLocalDate:localStamp.slice(0,10),
       apiLat:coordinateOrNull(j.latitude,-90,90),apiLon:coordinateOrNull(j.longitude,-180,180)};
   }catch(_){return missing;}
 }
@@ -305,22 +321,52 @@ function weatherCacheEligible(weather,now){
   const age=+now-+weather.validAt;
   return Number.isFinite(age)&&age>=-WEATHER_FUTURE_TOLERANCE_MS&&age<=WEATHER_MAX_AGE_MS;
 }
+function completeWeek(weather){
+  const base=parseISODate(weather.localDate);
+  return base&&[0,1,2,3,4,5].every(n=>{
+    const matches=weather.daily.filter(d=>d.date===isoDay(addDays(base,n)));
+    return matches.length===1&&[matches[0].code,matches[0].max,matches[0].min,matches[0].rain].every(x=>x!==null);
+  });
+}
+function weatherSlotPrefix(key){
+  let hash=2166136261;
+  for(let i=0;i<key.length;i++)hash=Math.imul(hash^key.charCodeAt(i),16777619);
+  return "model-"+(hash>>>0).toString(16)+"-";
+}
+function readWeatherEntry(fm,path,key,now){
+  if(typeof fm.fileSize==="function"&&fm.fileSize(path)>WEATHER_CACHE_MAX_BYTES)return {reason:"invalid-cache"};
+  const text=fm.readString(path);
+  if(typeof text!=="string"||text.length>WEATHER_CACHE_MAX_BYTES)return {reason:"invalid-cache"};
+  const entry=JSON.parse(text);
+  if(!entry||entry.schema!==WEATHER_CACHE_SCHEMA||entry.provider!=="open-meteo-nearest-v1"||typeof entry.key!=="string")return {reason:"invalid-cache"};
+  if(entry.key!==key)return {reason:"location-mismatch"};
+  if(!Number.isFinite(entry.savedAt)||entry.savedAt>+now||+now-entry.savedAt>WEATHER_MAX_AGE_MS)return {reason:"expired"};
+  const weather=parseWeatherPayload(entry.payload,now);
+  if(!weatherCacheEligible(weather,now)||!completeWeek(weather))return {reason:weather.stale?"expired":"invalid-cache"};
+  // Preserve the real fetch time. A cache read never extends savedAt or sourceTime.
+  weather.receivedAt=new Date(entry.savedAt);weather.fromCache=true;
+  return {weather,reason:"hit"};
+}
 function readWeatherCache(pos,now=new Date()){
   try{
     const key=weatherLocationKey(pos);if(key===null)return {reason:"invalid-position"};
-    const {fm,path}=weatherCacheAccess();if(!fm.fileExists(path))return {reason:"missing"};
-    if(typeof fm.fileSize==="function"&&fm.fileSize(path)>WEATHER_CACHE_MAX_BYTES)return {reason:"invalid-cache"};
-    const text=fm.readString(path);
-    if(typeof text!=="string"||text.length>WEATHER_CACHE_MAX_BYTES)return {reason:"invalid-cache"};
-    const entry=JSON.parse(text);
-    if(!entry||entry.schema!==WEATHER_CACHE_SCHEMA||entry.provider!=="open-meteo-nearest-v1"||typeof entry.key!=="string")return {reason:"invalid-cache"};
-    if(entry.key!==key)return {reason:"location-mismatch"};
-    if(!Number.isFinite(entry.savedAt)||entry.savedAt>+now||+now-entry.savedAt>WEATHER_MAX_AGE_MS)return {reason:"expired"};
-    const weather=parseWeatherPayload(entry.payload,now);
-    if(!weatherCacheEligible(weather,now))return {reason:weather.stale?"expired":"invalid-cache"};
-    // Preserve the real fetch time. A cache read never extends savedAt or sourceTime.
-    weather.receivedAt=new Date(entry.savedAt);weather.fromCache=true;
-    return {weather,reason:"hit"};
+    const {fm,dir,path}=weatherCacheAccess();
+    const prefix=weatherSlotPrefix(key);
+    const slots=typeof fm.listContents==="function"&&fm.fileExists(dir)?
+      fm.listContents(dir).filter(n=>n.startsWith(prefix)&&/^model-[0-9a-f]+-\d{13}\.json$/.test(n)).sort().reverse():[];
+    let last={reason:"missing"};
+    // Validate the full scope in the entry as well as its filename. Legacy
+    // last-good-v1.json remains readable on the first offline run after upgrade.
+    const paths=slots.map(name=>fm.joinPath(dir,name));
+    if(fm.fileExists(path))paths.push(path);
+    let newest=null;
+    for(const candidate of paths){
+      let result;
+      try{result=readWeatherEntry(fm,candidate,key,now);}catch(_){result={reason:"read-failed"};}
+      if(result.weather&&(!newest||+result.weather.validAt>+newest.weather.validAt))newest=result;
+      if(!result.weather)last=result;
+    }
+    return newest||last;
   }catch(_){return {reason:"read-failed"};}
 }
 function cacheWeatherPayload(data){
@@ -336,11 +382,8 @@ function saveWeatherCache(pos,data,weather){
   const now=new Date();
   if(!weatherCacheEligible(weather,now)||weather.partial)return "not-eligible";
   // Do not replace a complete last-good bundle with a partial six-day forecast.
-  const base=parseISODate(weather.localDate);
-  if(![0,1,2,3,4,5].every(n=>{
-    const day=weather.daily.find(d=>d.date===isoDay(addDays(base,n)));
-    return day&&[day.code,day.max,day.min,day.rain].every(value=>value!==null);
-  }))return "not-eligible";
+  const payload=cacheWeatherPayload(data);
+  if(!completeWeek(weather)||!completeWeek(parseWeatherPayload(payload,now)))return "not-eligible";
   let storage,temp;
   try{
     const key=weatherLocationKey(pos);if(key===null)return "not-eligible";
@@ -348,20 +391,35 @@ function saveWeatherCache(pos,data,weather){
     // A complete temporary file is required. Never fall back to overwriting last-good in place.
     if(typeof fm.move!=="function"||typeof fm.remove!=="function")return "unavailable";
     if(!fm.fileExists(dir))fm.createDirectory(dir,true);
-    const entry={schema:WEATHER_CACHE_SCHEMA,provider:"open-meteo-nearest-v1",key,savedAt:+now,payload:cacheWeatherPayload(data)};
+    const entry={schema:WEATHER_CACHE_SCHEMA,provider:"open-meteo-nearest-v1",key,savedAt:+now,payload};
     const text=JSON.stringify(entry);if(text.length>WEATHER_CACHE_MAX_BYTES)return "too-large";
     temp=fm.joinPath(dir,"pending-"+Date.now()+"-"+Math.random().toString(36).slice(2)+".json");
     fm.writeString(temp,text);
     if(fm.readString(temp)!==text)throw new Error("Unverified cache write");
-    fm.move(temp,path);temp=null;return "saved";
+    const previous=readWeatherCache(pos,now);
+    if(previous.reason==="read-failed")return "write-failed";
+    if(previous.weather&&+previous.weather.validAt>+weather.validAt)return "older-model";
+    const slots=typeof fm.listContents==="function";
+    const target=slots?fm.joinPath(dir,weatherSlotPrefix(key)+(+weather.validAt)+".json"):path;
+    fm.move(temp,target);temp=null;
+    if(slots){
+      // Only remove expired files created by this writer family.
+      for(const name of fm.listContents(dir)){
+        const match=/^model-[0-9a-f]+-(\d{13})\.json$/.exec(name);
+        if(match&&+now-Number(match[1])>WEATHER_MAX_AGE_MS){
+          try{fm.remove(fm.joinPath(dir,name));}catch(_){}
+        }
+      }
+    }
+    return "saved";
   }catch(_){return "write-failed";}
   finally{if(temp&&storage){try{if(storage.fm.fileExists(temp))storage.fm.remove(temp);}catch(_){}}}
 }
 function weatherFetchLog(result){
   // All values are closed enums or numbers. No precise location, URL or provider error body.
-  const reasons=new Set(["none","recovered","invalid-position","invalid-data","stale","unverified-time","http","rate-limit","timeout","time-budget","network","invalid-json","request-unavailable","api-error"]);
+  const reasons=new Set(["none","recovered","invalid-position","invalid-data","stale","unverified-time","http","rate-limit","timeout","time-budget","network","invalid-json","request-unavailable","api-error","older-model"]);
   const caches=new Set(["unused","missing","hit","expired","location-mismatch","invalid-position","invalid-cache","read-failed"]);
-  const saves=new Set(["not-attempted","saved","not-eligible","unavailable","too-large","write-failed"]);
+  const saves=new Set(["not-attempted","saved","not-eligible","unavailable","too-large","write-failed","older-model"]);
   console.log("[weather-fetch] source="+(["network","cache","none"].includes(result.source)?result.source:"none")+
     " attempts="+(Number.isInteger(result.attempts)?result.attempts:"unknown")+
     " reason="+(reasons.has(result.reason)?result.reason:"invalid-data")+
@@ -375,7 +433,7 @@ async function getWeather(pos,active=()=>true){
     weatherFetchLog({source:"none",attempts:0,reason:"invalid-position"});
     return weatherUnavailable("invalid-position");
   }
-  const url="https://api.open-meteo.com/v1/forecast?latitude="+pos.lat+"&longitude="+pos.lon+"&current=temperature_2m,weather_code,is_day,precipitation,rain,showers,snowfall&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=7&cell_selection=nearest";
+  const url="https://api.open-meteo.com/v1/forecast?latitude="+pos.lat+"&longitude="+pos.lon+"&current=temperature_2m,weather_code,is_day,precipitation,rain,showers,snowfall&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&temperature_unit=celsius&timezone=auto&forecast_days=7&cell_selection=nearest";
   let attempts=0,last={reason:"network",status:null},failedWeather=null;
   for(let attempt=0;attempt<2;attempt++){
     attempts++;
@@ -385,6 +443,13 @@ async function getWeather(pos,active=()=>true){
       const weather=parseWeatherPayload(response.data);
       if(usableWeather(weather)){
         const save=saveWeatherCache(pos,response.data,weather);
+        if(save==="older-model"){
+          const latest=readWeatherCache(pos);
+          if(latest.weather){
+            weatherFetchLog({source:"cache",attempts,reason:"older-model",status:response.status,cache:"hit",save});
+            return latest.weather;
+          }
+        }
         weather.fromCache=false;
         weatherFetchLog({source:"network",attempts,reason:attempt?"recovered":"none",status:response.status,cache:"unused",save});
         return weather;
@@ -410,8 +475,10 @@ function weatherInfo(code){
   if(code===2)return ["一部曇り","cloud.sun.fill"];
   if(code===3)return ["くもり","cloud.fill"];
   if([45,48].includes(code))return ["霧","cloud.fog.fill"];
-  if([51,53,55,56,57].includes(code))return ["霧雨","cloud.drizzle.fill"];
-  if([61,63,65,66,67,80,81,82].includes(code))return ["雨","cloud.rain.fill"];
+  if([56,57].includes(code))return ["着氷性霧雨","cloud.drizzle.fill"];
+  if([66,67].includes(code))return ["着氷性の雨","cloud.rain.fill"];
+  if([51,53,55].includes(code))return ["霧雨","cloud.drizzle.fill"];
+  if([61,63,65,80,81,82].includes(code))return ["雨","cloud.rain.fill"];
   if([71,73,75,77,85,86].includes(code))return ["雪","cloud.snow.fill"];
   if([95,96,99].includes(code))return ["雷雨","cloud.bolt.rain.fill"];
   return ["不明","questionmark.circle.fill"];
@@ -425,7 +492,7 @@ async function getEvents(){
     const list=await calendarRead(dayStart(now),addDays(dayStart(now),1),"calendar-today");
     const seen=new Set();
 
-    const all=list
+    const all=list.filter(validEvent)
       .filter(e=>!isHolidayCalendarTitle(calName(e)))
       .filter(e=>!isInactiveTitle(e.title))
       .filter(e=>!isDeadlineEvent(e))
@@ -437,13 +504,13 @@ async function getEvents(){
         return a.startDate-b.startDate;
       })
       .filter(e=>{
-        const key=normalize(e.title).toLowerCase()+"|"+new Date(e.startDate).getTime()+"|"+isAllDayLikeEvent(e);
+        const key=eventKey(e);
         if(seen.has(key)) return false;
         seen.add(key);
         return true;
       });
 
-    return {ok:true,total:all.length,items:all.slice(0,CFG.maxEvents)};
+    return {ok:list.every(validEvent),total:all.length,items:all};
   }catch(_){return {ok:false,total:0,items:[]};}
 }
 
@@ -454,7 +521,7 @@ function isDeadlineText(text){
 function cleanDeadlineTitle(title,date){
   let v=normalize(title);
   v=v.replace(/^放送大学\s*[|｜:：\-]*\s*/,"");
-  if(date){
+  if(date&&!/[（(][^（）()]*回\s*[）)]/.test(v)){
     const m=date.getMonth()+1,d=date.getDate();
     const patterns=[
       new RegExp("(^|[^0-9])"+m+"\\/"+d+"(?![0-9])\\s*"),
@@ -475,6 +542,7 @@ async function getImportantDeadlines(){
 
     const seen=new Set();
     for(const e of es){
+      if(!validEvent(e)){out.partial=true;continue;}
       const calendarTitle=calName(e);
       if(isHolidayCalendarTitle(calendarTitle)) continue;
 
@@ -487,7 +555,7 @@ async function getImportantDeadlines(){
 
       const date=new Date(e.startDate);
       const cleaned=cleanDeadlineTitle(title,date);
-      const key=cleaned.toLowerCase()+"|"+date.getTime()+"|"+!!e.isAllDay;
+      const key=eventKey(e);
       if(seen.has(key)) continue;
       seen.add(key);
 
@@ -496,7 +564,8 @@ async function getImportantDeadlines(){
         rawTitle:title,
         date,
         allDay:e.isAllDay===true,
-        hasTime:e.isAllDay===false,
+        hasTime:e.isAllDay===false&&!hasUnannouncedTime(e),
+        timeUnknown:hasUnannouncedTime(e),
         color:C.red,
         source:calendarTitle||"カレンダー"
       });
@@ -624,6 +693,7 @@ async function getUpcomingNext(ann){
     const es=await calendarRead(start,end,"calendar-future");
     calendarOK=true;
     for(const e of es){
+      if(!validEvent(e)){calendarOK=false;continue;}
       const d=new Date(e.startDate);
       if(d<start || d>=end) continue;
 
@@ -639,6 +709,7 @@ async function getUpcomingNext(ann){
       out.push({
         title,
         date:d,
+        key:eventKey(e),
         endDate:new Date(e.endDate),
         allDay:isAllDayLikeEvent(e),
         source:"予定",
@@ -673,7 +744,7 @@ async function getUpcomingNext(ann){
     })
     .filter(x=>{
       // 同じ日に同名イベントが複数あっても、開始時刻が違えば別予定として残す。
-      const k=normalize(x.title).toLowerCase()+"|"+x.date.getTime()+"|"+x.allDay;
+      const k=x.key||JSON.stringify([x.source,x.title,+x.date]);
       if(seen.has(k)) return false;
       seen.add(k);
       return true;
@@ -838,6 +909,7 @@ function deadlineTimeElapsed(item,now=STATUS_NOW){return deadlineHasTime(item)&&
 function deadlineCountdown(item,now=STATUS_NOW){
   const days=daysBetween(now,item.date);
   const action=isInternalTarget(item)?"目標":"締切";
+  if(item.timeUnknown)return fmtDate(item.date)+" 時刻未定";
   if(!deadlineHasTime(item))return days===0?"今日"+action:days===1?"明日"+action:relativeDay(item.date);
   const time=fmtTime(item.date);
   if(deadlineTimeElapsed(item,now))return time+action+"経過";
@@ -914,7 +986,8 @@ function mediumWeatherStamp(weather){
 
 function weatherAsOfLabel(weather){
   const m=/T(\d{2}:\d{2})/.exec(String(weather&&weather.sourceTime||""));
-  return m?(weather.fromCache?"前回 ":"")+m[1]+"推定":"";
+  const day=weather.sourceLocalDate&&weather.sourceLocalDate!==isoDay(RUN_NOW)?fmtDate(parseISODate(weather.sourceLocalDate))+" ":"";
+  return m?(weather.fromCache?"前回 ":"")+day+m[1]+"推定":"";
 }
 function forecastGrid(weather,now=RUN_NOW){
   const base=parseISODate(weather.localDate)||dayStart(now);
@@ -961,6 +1034,7 @@ function mediumState(events,future,deadlines,weather,position,runtime){
   if(!events.ok&&!future.ok)issues.push("予定未取得");
   else if(!events.ok||!future.ok)issues.push("予定一部未取得");
   if(!deadlines.ok)issues.push("期限未取得");
+  else if(deadlines.partial)issues.push("期限一部未取得");
   if(!position.ok)issues.push("予備地点");
   else if(position.cityOK===false)issues.push("地名未取得");
   if(!weather.ok)issues.push("天気未取得");
@@ -996,10 +1070,11 @@ const upcoming7=upcomingData.items;
 const renderedAt=new Date();
 const STATUS_NOW=sameCalendarDay(RUN_NOW,renderedAt)?renderedAt:RUN_NOW;
 
-const todaySchedule=eventsData.items.filter(e=>isAllDayLikeEvent(e)||+new Date(e.endDate)>+STATUS_NOW||(hasUnannouncedTime(e)&&sameCalendarDay(new Date(e.startDate),STATUS_NOW))).map(e=>{
+const todaySchedule=eventsData.items.filter(e=>isAllDayLikeEvent(e)||+new Date(e.endDate)>+STATUS_NOW||(hasUnannouncedTime(e)&&sameCalendarDay(new Date(e.startDate),STATUS_NOW))).slice(0,CFG.maxEvents).map(e=>{
   const calendarTitle=calName(e);
   return {
     title:normalize(e.title),
+    key:eventKey(e),
     date:new Date(e.startDate),
     endDate:new Date(e.endDate),
     allDay:isAllDayLikeEvent(e),
@@ -1012,16 +1087,25 @@ const todaySchedule=eventsData.items.filter(e=>isAllDayLikeEvent(e)||+new Date(e
   };
 });
 
+// Prefer actual Calendar occurrences when the local anniversary describes the same day.
+const calendarAnniversary=ann&&[...todaySchedule,...upcoming7].some(row=>
+  row.source==="予定"&&row.allDay&&row.title==="結婚記念日"&&sameCalendarDay(row.date,ann.date));
 const allScheduleRows=[
   ...upcoming7.filter(it=>it.today),
   ...todaySchedule,
   ...upcoming7.filter(it=>!it.today)
-].filter((item,index,items)=>items.findIndex(other=>
-  normalize(other.title).toLowerCase()===normalize(item.title).toLowerCase()&&
-  other.date.getTime()===item.date.getTime()&&other.allDay===item.allDay)===index);
+];
 
 // Home screen policy: show the next six things, not the size of the backlog.
-const scheduleRows=allScheduleRows.slice(0,6);
+const scheduleRows=[],seenRows=new Set();
+for(const row of allScheduleRows){
+  if(calendarAnniversary&&row.source==="家族")continue;
+  const key=row.key||JSON.stringify([row.source,row.title,+row.date]);
+  if(seenRows.has(key))continue;
+  seenRows.add(key);
+  scheduleRows.push(row);
+  if(scheduleRows.length===6)break;
+}
 
 // Deadlines only earn home-screen space when they are actionable soon.
 // Far-future deadlines stay in Calendar and naturally surface as they approach.
@@ -1040,15 +1124,14 @@ if(resolveFamily()==="medium"){
   const state=mediumState(eventsData,upcomingData,deadlineData,W,position,runtime);
   const mediumWeatherUsable=W.ok&&!W.stale&&!W.timeUnverified;
   const mediumForecastDays=forecastGrid(W);
-  const mediumForecastUsable=mediumWeatherUsable&&!W.partial&&mediumForecastDays.every(day=>
-    day&&day.code!==null&&day.max!==null&&day.min!==null);
+  const mediumForecastUsable=mediumWeatherUsable&&mediumForecastDays.some(day=>day.code!==null||day.max!==null);
   const codeSourceWarning=runtime.codeSource==="lastGood"?"前回コード":runtime.codeSource==="network"?"":"取得元不明";
   const dataIssues=state.issues.filter(issue=>issue!=="前回コード");
   const dataLabel=dataIssues.length>1?"一部未取得":(dataIssues[0]||"");
   // Compact warnings can occupy the usual timestamp line; keep cached provenance visible.
   const cacheNoticeInForecast=M.compact&&W.fromCache&&!!(codeSourceWarning||dataLabel);
   const mediumDeadline=actionableDeadlines[0]||null;
-  const footerNeeded=!!mediumDeadline||!deadlineData.ok;
+  const footerNeeded=!!mediumDeadline||!deadlineData.ok||deadlineData.partial;
   const scheduleWarning=scheduleFailureText(eventsData,upcomingData);
   // A failed Calendar read uses one existing row, rather than growing the widget
   // or hiding the failure behind a last-good-code badge.
@@ -1096,9 +1179,10 @@ if(resolveFamily()==="medium"){
       // Stack text alignment requires spacers, identically on all three lines.
       centeredRow(cell,46,12,row=>singleText(row,forecastDayLabel(day.date),Font.semiboldSystemFont(10),C.sub));
       cell.addSpacer(1);
-      centeredRow(cell,46,14,row=>icon(row,weatherInfo(day.code)[1],weatherTint(day.code),14));
+      centeredRow(cell,46,14,row=>day.code===null?singleText(row,"未取得",Font.mediumSystemFont(8),C.orange):icon(row,weatherInfo(day.code)[1],weatherTint(day.code),14));
       cell.addSpacer(1);
       centeredRow(cell,46,12,row=>{
+        if(day.max===null||day.min===null){singleText(row,"未取得",Font.mediumSystemFont(8),C.orange);return;}
         singleText(row,numberLabel(day.max),Font.semiboldSystemFont(10),C.red);
         singleText(row,"/",Font.mediumSystemFont(9),C.gray);
         singleText(row,numberLabel(day.min),Font.semiboldSystemFont(10),C.blue);
@@ -1191,12 +1275,12 @@ if(resolveFamily()==="medium"){
     card.addSpacer(1);
     const separator=card.addStack();separator.size=new Size(contentWidth,1);separator.backgroundColor=C.separator;
     card.addSpacer(1);
-    if(!deadlineData.ok){
+    if(!mediumDeadline){
       agendaRow("--","期限","取得できません",C.orange,C.orange,null);
     }else{
       // Tomorrow replaces the absolute date; no duplicate countdown at the right edge.
       const urgency=deadlineColor(mediumDeadline.date);
-      agendaRow(timelineDay(mediumDeadline.date),deadlineHasTime(mediumDeadline)?fmtTime(mediumDeadline.date):"期限",mediumDeadlineTitle(mediumDeadline),urgency,urgency,null);
+      agendaRow(mediumDeadline.timeUnknown?fmtDate(mediumDeadline.date):timelineDay(mediumDeadline.date),mediumDeadline.timeUnknown?"未定":deadlineHasTime(mediumDeadline)?fmtTime(mediumDeadline.date):"期限",mediumDeadlineTitle(mediumDeadline),urgency,urgency,null);
     }
   }
   mw.addSpacer();
@@ -1349,7 +1433,7 @@ if(deadlineData.ok&&largeDeadlines.length){
   });
 }else{
   const dh=fixedRow(deadlineCard,contentWidth,14);singleText(dh,"重要期限",Font.mediumSystemFont(11),C.sub);dh.addSpacer();
-  singleText(deadlineCard,deadlineData.ok?"30日以内の重要期限なし":"取得失敗",Font.mediumSystemFont(10),deadlineData.ok?C.sub:C.orange);
+  singleText(deadlineCard,deadlineData.ok&&!deadlineData.partial?CFG.deadlineDisplayDays+"日以内の重要期限なし":"取得失敗",Font.mediumSystemFont(10),deadlineData.ok?C.sub:C.orange);
 }
 if(agendaSectionGap)agendaCard.addSpacer(agendaSectionGap);
 const scheduleCard=agendaCard.addStack();scheduleCard.layoutVertically();scheduleCard.size=new Size(contentWidth,0);
@@ -1358,9 +1442,13 @@ singleText(sh,"予定",Font.semiboldSystemFont(11),C.sub);sh.addSpacer(7);
 const sectionRule=sh.addStack();sectionRule.size=new Size(28,1);sectionRule.backgroundColor=C.separator;sh.addSpacer();
 const schedulePartial=!eventsData.ok||!upcomingData.ok;
 const codeSourceWarning=runtime.codeSource==="lastGood"?"前回コード":runtime.codeSource==="network"?"":"取得元不明";
+if(deadlineData.partial){singleText(sh,"期限一部未取得",Font.mediumSystemFont(8),C.orange);sh.addSpacer(4);}
 if(actionableDeadlines.length>largeDeadlines.length){singleText(sh,"期限は直近2件",Font.mediumSystemFont(8),C.sub);sh.addSpacer(6);}
 if(codeSourceWarning){singleText(sh,codeSourceWarning,Font.semiboldSystemFont(9),C.orange);if(schedulePartial)sh.addSpacer(6);}
-if(schedulePartial)singleText(sh,"一部取得失敗",Font.mediumSystemFont(8),C.orange);
+if(schedulePartial)singleText(sh,!eventsData.ok&&!upcomingData.ok?"一部取得失敗":!eventsData.ok?"今日未取得":"以後未取得",Font.mediumSystemFont(8),C.orange);
+else if(!codeSourceWarning&&!deadlineData.partial&&actionableDeadlines.length<=largeDeadlines.length){
+  singleText(sh,"表示 "+fmtTime(fetchedAt),Font.mediumSystemFont(8),C.sub);
+}
 if(!scheduleRows.length){
   const empty=fixedRow(scheduleCard,contentWidth,agendaHeights[0]);
   singleText(empty,schedulePartial?"予定を取得できません":"直近の予定なし",Font.mediumSystemFont(11),schedulePartial?C.orange:C.sub);
@@ -1396,22 +1484,23 @@ w.addSpacer(largeCardGap);
 if(largeWeatherUsable){
   const weatherBase=parseISODate(W.localDate)||dayStart(RUN_NOW);
   const weekDays=[0,1,2,3,4,5].map(offset=>{
-    const date=isoDay(addDays(weatherBase,offset));return (W.daily||[]).find(day=>day.date===date)||null;
+    const date=isoDay(addDays(weatherBase,offset));return (W.daily||[]).find(day=>day.date===date)||{date,code:null,max:null,min:null};
   });
-  const weekComplete=weekDays.every(day=>day&&[day.code,day.max,day.min].every(x=>x!==null));
+  const weekAvailable=weekDays.some(day=>day.code!==null||day.max!==null);
   const weekCard=mkCard(w);weekCard.size=new Size(L.width,0);weekCard.setPadding(5,12,5,12);
   const wh=largeForecastHeading(weekCard,contentWidth);
   // The body below already explains missing forecasts. Do not append another
   // badge to this fixed-width location/rain row on narrow screens.
   weekCard.addSpacer(2);
-  if(weekComplete){
+  if(weekAvailable){
     const grid=weekCard.addStack(),gap=3,cellWidth=(contentWidth-gap*5)/6;
     weekDays.forEach((day,index)=>{
       const cell=grid.addStack();cell.layoutVertically();cell.size=new Size(cellWidth,42);
-      const date=parseISODate(day.date),label=index===0?"今日":date.getDate()+["日","月","火","水","木","金","土"][date.getDay()];
+      const date=parseISODate(day.date),label=index===0&&day.date===isoDay(RUN_NOW)?"今日":date.getDate()+["日","月","火","水","木","金","土"][date.getDay()];
       centeredRow(cell,cellWidth,12,row=>singleText(row,label,Font.mediumSystemFont(9),index===0?C.red:C.sub));cell.addSpacer(1);
-      centeredRow(cell,cellWidth,16,row=>icon(row,weatherInfo(day.code)[1],largeWeatherTint(day.code),15));cell.addSpacer(1);
+      centeredRow(cell,cellWidth,16,row=>day.code===null?singleText(row,"未取得",Font.mediumSystemFont(8),C.orange):icon(row,weatherInfo(day.code)[1],largeWeatherTint(day.code),15));cell.addSpacer(1);
       centeredRow(cell,cellWidth,12,row=>{
+        if(day.max===null||day.min===null){singleText(row,"未取得",Font.mediumSystemFont(8),C.orange);return;}
         singleText(row,numberLabel(day.max),Font.semiboldSystemFont(10),C.red);singleText(row,"/",Font.mediumSystemFont(9),C.sub);singleText(row,numberLabel(day.min),Font.semiboldSystemFont(10),C.blue);
       });
       if(index<weekDays.length-1)grid.addSpacer(gap);
@@ -1423,12 +1512,6 @@ if(largeWeatherUsable){
   }
 }
 w.addSpacer();w.refreshAfterDate=nextRefresh();
-console.log("[weather] source=open-meteo-best-match cell=nearest city="+position.city+
-  " requested="+Number(position.lat).toFixed(3)+","+Number(position.lon).toFixed(3)+
-  " grid="+(numberOrNull(W.apiLat)===null?"?":Number(W.apiLat).toFixed(3))+","+(numberOrNull(W.apiLon)===null?"?":Number(W.apiLon).toFixed(3))+
-  " valid="+String(W.sourceTime||"?")+" code="+W.code+" displayCode="+weatherDisplayCode+
-  " reason="+weatherDisplayReason+" precip="+String(W.currentPrecip)+" rain="+String(W.currentRain)+
-  " showers="+String(W.currentShowers)+" snow="+String(W.currentSnowfall));
 console.log("[dashboard] "+VERSION+" large; budgetMax="+largeBudget+"pt; stateBudgetBound="+largeCurrentBudget+"pt; loader="+(runtime.codeSource||"unknown")+"; "+largeState.issues.join(","));
 await publishDashboard(w,"large");
 return renderReceipt();

@@ -13,12 +13,22 @@ The loader fetches `main.js` on each Scriptable run and caches the last successf
 Remote main:
 `https://raw.githubusercontent.com/48wr9f4wgp-lab/personal-dashboard/main/scriptable-dashboard/main.js`
 
-## Current candidate
+## Current release
 
-- Dashboard: `1.84-github`
-- Loader: `1.5`
+- Dashboard: `1.85-github`
+- Loader: `1.6`
 - Target layouts: Medium (calendar first) and Large (weather overview)
 - Preserve local `ORE_DASH_CONFIG` when updating the loader. Do not copy personal settings into this repository.
+
+### v1.85 and Loader 1.6
+
+- Dashboard updates arrive on the next successful fetch by the installed loader. Loader 1.6 is a separate one-time device update. Preserve the entire local configuration above the loader.
+- Both sizes retain their agenda-first information and existing row limits. The Large agenda shows its display time when its status line is free. Today's and future Calendar failures are distinguished in Large. Events are validated and deduplicated per calendar occurrence before the visible rows are selected. Course dates and explicitly unknown deadline times survive formatting.
+- Partially missing forecasts keep the other valid days. Current and daily Celsius units are checked when supplied. Weather times use the provider offset, and overnight rain labels use the appropriate date. Local cache reads and writes both require a complete six-day bundle. Independent scoped model files prevent a delayed older model from overwriting a newer file. The previous single-file cache remains readable under the same location, freshness and integrity checks.
+- Loader 1.6 reserves recovery time, rejects late results and keeps two release-numbered render-confirmed generations. Use a higher version for a forward rollback. Existing cache files remain recovery candidates. If the last widget run left an interruption marker for the same size, the next run after its 15s budget can finish with a dated status before starting a request. The following run resumes normal data acquisition.
+- Timer registration failure skips the unbounded operation. A suspended timer and request in the first interrupted run still depend on another iOS invocation. Simulated recovery does not guarantee OS scheduling or initial timeline commitment.
+
+## Release history
 
 ### v1.84: isolate stalled data reads and harden Loader startup
 - Calendar queries have independent await bounds (3s widget / 5s preview), preserving successful weather and other Calendar sections. The position pipeline has an outer 4.3s/6.3s bound, with widget GPS/geocoding capped at 2.5s/1.5s. Weather has an outer 5.5s/9.7s bound and retains the previous-data fallback; a losing request cannot retry or write after its guard expires. If Timer cannot be installed, skip the unbounded operation and disclose missing data. These are JS wait bounds, not native cancellation or guaranteed OS time limits.
@@ -103,10 +113,10 @@ Remote main:
 
 ## Updating safely
 
-1. Publish the tested `main.js` first. Main 1.75 remains compatible with the existing Loader 1.3, so ordinary dashboard changes do not need a loader reinstall.
-2. To enable the new download/cache protection, replace the Scriptable loader once with `loader.js`, preserving the device's existing `ORE_DASH_CONFIG` settings. Do this only after main 1.75 is available.
-3. Loader 1.4 can still run already-saved v1.50–1.74 code offline with the last-good warning. Those legacy versions predate render receipts; they are accepted only as an existing cache, never as a new download.
-4. Check one online run, then an offline run with a valid cache, then another online run. Medium/Large previews and native Calendar navigation still require iPhone verification.
+1. Merge a tested dashboard change through a pull request. Verify the main-branch workflow and the public raw file.
+2. For Loader 1.6, retain the device's existing personal configuration and replace the loader body once. Main 1.85 can run with the installed Loader 1.5 while this is pending.
+3. Run the original script online. On the home widget, check that the schedule display timestamp changes across native refreshes. Test an offline run after an online run has supplied eligible cache data; the weather model time should stay unchanged when the same bundle is reused.
+4. Review the official upstream release before updating a pinned GitHub action commit.
 
 Changing this repository's `main.js` on the main branch changes the code fetched by installed loaders on their next run. A branch or local candidate alone does not update the iPhone.
 
@@ -121,6 +131,7 @@ node scriptable-dashboard/tests/display-audit.cjs
 node scriptable-dashboard/tests/location-disclosure.cjs
 node scriptable-dashboard/tests/weather-recovery.cjs
 node scriptable-dashboard/tests/startup-resilience.cjs
+node scriptable-dashboard/tests/reliability.cjs
 ```
 
 The tests use synthetic weather, location, Calendar and filesystem data, without contacting services or reading personal records. They cover both layouts, light/dark source warnings, calendar/date boundaries, loader recovery and render-completion checks. A JSON result is written to `scriptable-dashboard/tests/test-results.json` and is not committed.
