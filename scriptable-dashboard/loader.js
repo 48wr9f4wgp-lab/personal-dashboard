@@ -1,4 +1,4 @@
-// 俺専用ダッシュボード Loader v1.6
+// 俺専用ダッシュボード Loader v1.7
 // Replace ONLY loader body. Keep the existing device-local ORE_DASH_CONFIG above it.
 globalThis.ORE_DASH_CONFIG=globalThis.ORE_DASH_CONFIG||{};
 const REMOTE="https://raw.githubusercontent.com/48wr9f4wgp-lab/personal-dashboard/main/scriptable-dashboard/main.js";
@@ -91,10 +91,15 @@ function save(st,code){
     const copies=generations(st);
     const old=readSaved(st,st.path);
     if(old!==code&&releaseNumber(old)<=number&&(!copies.length||copies[0]==="rendered-"+number+".js")){
+      const oldNumber=releaseNumber(old);
+      if(oldNumber>0&&oldNumber<number){
+        const backup=fm.joinPath(dir,"rendered-"+oldNumber+".js");
+        if(!readSaved(st,backup))verifiedMove(st,backup,old);
+      }
       verifiedMove(st,st.path,code);
     }
     // Retire only named generations for which two newer renders are on disk.
-    for(const name of copies.slice(2))fm.remove(fm.joinPath(dir,name));
+    for(const name of generations(st).slice(2))fm.remove(fm.joinPath(dir,name));
     console.log("[loader] cache=saved");
   }catch(_){console.log("[loader] cache=write-failed");}
 }
@@ -124,7 +129,11 @@ function beginWidgetRun(st){
 }
 function finishWidgetRun(marker){
   try{
-    if(marker?.st&&readSaved(marker.st,marker.path)===marker.token)marker.st.fm.remove(marker.path);
+    if(marker?.st&&readSaved(marker.st,marker.path)===marker.token){
+      // A failed cleanup must not turn a finished run into an interrupted run.
+      try{marker.st.fm.writeString(marker.path,"done|"+marker.token);}catch(_){}
+      marker.st.fm.remove(marker.path);
+    }
   }catch(_){}
 }
 async function runCandidate(code,source,until){
@@ -140,7 +149,7 @@ async function runCandidate(code,source,until){
     // preventing a timed-out candidate from publishing after a recovery candidate.
     const facade={setWidget:w=>stage(w,family),complete(){}};
     const mode=atLeast(code,84)?config:{runsInWidget:true,widgetFamily:family};
-    globalThis.ORE_DASH_RUNTIME={loaderVersion:"1.6",codeSource:source,version:version(code)};
+    globalThis.ORE_DASH_RUNTIME={loaderVersion:"1.7",codeSource:source,version:version(code)};
     const receipt=await new AsyncFunction("Script","config","__ORE_STAGE__","__ORE_ACTIVE__",code)(facade,mode,stage,active);
     if(count!==1||!staged)throw new Error("Widget not staged exactly once");
     if((source==="network"||atLeast(code,75))&&(!receipt||receipt.dashboard!=="ore-dashboard"||receipt.version!==version(code)||receipt.rendered!==true))throw new Error("Invalid render receipt");
