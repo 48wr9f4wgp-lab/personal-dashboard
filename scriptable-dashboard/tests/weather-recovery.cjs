@@ -138,6 +138,29 @@ async function main(){
   if(fault!=='weatherReadError'){assert.equal(files.get(CACHE),prior);assert.ok(r.fetchLog.includes('save=write-failed'));}
   assert.ok(![...files.keys()].some(k=>k.includes('/pending-')));
  });
+ for(const family of ['large','medium'])for(const fault of ['partial','readonly'])await test('Older response cannot wind the displayed time back '+family+' '+fault,async()=>{
+  const {files}=await seeded({family});const saved=files.get(CACHE),older=weatherJSON(NOW-15*60000);
+  if(fault==='partial')older.daily.temperature_2m_max[1]=null;
+  const r=await scenario({family,files,now:NOW+5*60000,weatherWriteError:fault==='readonly',responses:[{data:older}]});
+  assert.ok(r.fetchLog.includes('source=cache'));assert.ok(texts(r.widget).some(t=>t.includes('前回 12:00推定')));
+  assert.equal(files.get(CACHE),saved);
+ });
+ await test('A newer partial forecast still displays without replacing the last complete forecast',async()=>{
+  const {files}=await seeded();const saved=files.get(CACHE),data=weatherJSON(NOW+5*60000);
+  data.daily.temperature_2m_max[1]=null;
+  const r=await scenario({files,now:NOW+5*60000,responses:[{data}]});
+  assert.ok(r.fetchLog.includes('source=network'));assert.ok(texts(r.widget).some(t=>t.includes('12:05推定')));assert.equal(files.get(CACHE),saved);
+ });
+ await test('An identical network result stays live and causes zero cache writes; a same-time correction is saved',async()=>{
+  const {files}=await seeded();const saved=files.get(CACHE),data=weatherJSON(NOW);
+  const opts={files,now:NOW+5*60000,responses:[{data}]};
+  const same=await scenario(opts);
+  assert.ok(same.fetchLog.includes('source=network'));assert.ok(same.fetchLog.includes('save=unchanged'));
+  assert.equal(same.record.writes.length,0);assert.equal(same.record.moves.length,0);assert.equal(files.get(CACHE),saved);
+  data.current.temperature_2m=26;
+  const correction=await scenario(opts);
+  assert.ok(correction.fetchLog.includes('save=saved'));assert.equal(JSON.parse(files.get(CACHE)).payload.current.temperature_2m,26);
+ });
  await test('Cache read failure during outage is harmless',async()=>{
   const {files}=await seeded();const r=await scenario({files,weatherReadError:true,responses:failures()});assert.ok(r.fetchLog.includes('cache=read-failed'));assert.ok(texts(r.widget).includes('天気を取得できません'));
  });

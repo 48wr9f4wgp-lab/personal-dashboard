@@ -1,8 +1,8 @@
-// 俺専用ダッシュボード v1.88-github
+// 俺専用ダッシュボード v1.89-github
 // Remote main for Scriptable loader.
 // IMPORTANT: Script.complete() は loader 側で呼ぶ。
 
-const VERSION = "1.88-github";
+const VERSION = "1.89-github";
 
 const USER = globalThis.ORE_DASH_CONFIG || {};
 const RUN_NOW = new Date();
@@ -354,7 +354,7 @@ function readWeatherEntry(fm,path,key,now,allowUnnamed){
   if(!weatherCacheEligible(weather,now)||!completeWeek(weather))return {reason:weather.stale?"expired":"invalid-cache"};
   // Preserve the real fetch time. A cache read never extends savedAt or sourceTime.
   weather.receivedAt=new Date(entry.savedAt);weather.fromCache=true;
-  return {weather,reason:"hit"};
+  return {weather,reason:"hit",key:entry.key,payload:entry.payload};
 }
 function readWeatherCache(pos,now=new Date()){
   try{
@@ -411,14 +411,20 @@ function saveWeatherCache(pos,data,weather){
     if(!fm.fileExists(dir))fm.createDirectory(dir,true);
     const entry={schema:WEATHER_CACHE_SCHEMA,provider:"open-meteo-nearest-v1",key,savedAt:+now,payload};
     const text=JSON.stringify(entry);if(text.length>WEATHER_CACHE_MAX_BYTES)return "too-large";
+    const slots=typeof fm.listContents==="function";
+    const target=slots?fm.joinPath(dir,weatherSlotPrefix(key)+(+weather.validAt)+".json"):path;
+    // A five-minute refresh can receive exactly the same provider data more than once.
+    if(fm.fileExists(target)){
+      const latest=readWeatherCache(pos,now);
+      if(latest.weather&&+latest.weather.validAt>+weather.validAt)return "older-model";
+      if(latest.key===key&&JSON.stringify(latest.payload)===JSON.stringify(payload))return "unchanged";
+    }
     temp=fm.joinPath(dir,"pending-"+Date.now()+"-"+Math.random().toString(36).slice(2)+".json");
     fm.writeString(temp,text);
     if(fm.readString(temp)!==text)throw new Error("Unverified cache write");
     const previous=readWeatherCache(pos,now);
     if(previous.reason==="read-failed")return "write-failed";
     if(previous.weather&&+previous.weather.validAt>+weather.validAt)return "older-model";
-    const slots=typeof fm.listContents==="function";
-    const target=slots?fm.joinPath(dir,weatherSlotPrefix(key)+(+weather.validAt)+".json"):path;
     fm.move(temp,target);temp=null;
     if(slots){
       // Only remove expired files created by this writer family.
@@ -437,7 +443,7 @@ function weatherFetchLog(result){
   // All values are closed enums or numbers. No precise location, URL or provider error body.
   const reasons=new Set(["none","recovered","invalid-position","invalid-data","stale","unverified-time","http","rate-limit","timeout","time-budget","network","invalid-json","request-unavailable","api-error","older-model"]);
   const caches=new Set(["unused","missing","hit","expired","location-mismatch","invalid-position","invalid-cache","read-failed"]);
-  const saves=new Set(["not-attempted","saved","not-eligible","unavailable","too-large","write-failed","older-model"]);
+  const saves=new Set(["not-attempted","saved","unchanged","not-eligible","unavailable","too-large","write-failed","older-model"]);
   console.log("[weather-fetch] source="+(["network","cache","none"].includes(result.source)?result.source:"none")+
     " attempts="+(Number.isInteger(result.attempts)?result.attempts:"unknown")+
     " reason="+(reasons.has(result.reason)?result.reason:"invalid-data")+
@@ -463,9 +469,9 @@ async function getWeather(coordinates,active=()=>true,namedPosition=coordinates)
         const pos=await namedPosition;
         if(!active())return weatherUnavailable("time-budget");
         const save=saveWeatherCache(pos,response.data,weather);
-        if(save==="older-model"){
+        if(save!=="saved"&&save!=="unchanged"){
           const latest=readWeatherCache(pos);
-          if(latest.weather){
+          if(latest.weather&&+latest.weather.validAt>+weather.validAt){
             weatherFetchLog({source:"cache",attempts,reason:"older-model",status:response.status,cache:"hit",save});
             return latest.weather;
           }
@@ -541,7 +547,7 @@ function deadlineWords(text){
     .replace(/申し込み?|申込み/g,"申込")
     .replace(/締め?切り?|〆切り?/g,"締切")
     .replace(/(申込|申請|受付|提出|応募|回答|予約|入金|支払|登録)\s*〆(?![ぁ-んァ-ヶ一-龠])/g,"$1締切")
-    .replace(/無期限|(?:期限|締切)(?:\s*[はがも：:]\s*|\s*)(?:なし|無し|ナシ|ありません|ございません|ない)/g," ");
+    .replace(/無期限|(?:期限|締切)日?\s*(?:[はがもの：:]\s*)?(?:設定\s*(?:[はが：:]\s*)?)?(?:なし|無し|ナシ|ありません|ございません|ない)/g," ");
 }
 function isDeadlineText(text){
   return /締切|期限|最終日|必着/.test(deadlineWords(text));
@@ -552,11 +558,13 @@ function cleanDeadlineTitle(title,date){
   v=v.replace(/^放送大学\s*[|｜:：\-]*\s*/,"");
   if(date&&!/[（(][^（）()]*回\s*[）)]/.test(v)){
     const m=date.getMonth()+1,d=date.getDate();
-    const patterns=[
-      new RegExp("(^|[^0-9])"+m+"\\/"+d+"(?![0-9])\\s*"),
-      new RegExp("(^|[^0-9])"+m+"月"+d+"日\\s*")
-    ];
-    for(const p of patterns) v=v.replace(p,"$1");
+    // Remove a redundant standalone date only. Embedded dates can describe a course or range.
+    const tokens=v.split(" ");
+    v=tokens.filter((token,i)=>{
+      if(token!==m+"/"+d&&token!==m+"月"+d+"日")return true;
+      const before=tokens[i-1]||"",after=tokens[i+1]||"";
+      return /[\/／年〜～~–—−-]$/.test(before)||/^(?:[\/／〜～~–—−-]|から|まで)/.test(after);
+    }).join(" ");
   }
   return normalize(v)||"重要期限";
 }
