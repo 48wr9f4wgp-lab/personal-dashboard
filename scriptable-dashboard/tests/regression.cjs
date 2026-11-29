@@ -441,18 +441,20 @@ async function main(){
       const r=await run(source,{family,events:[event],cfg:{anniversaryMonth:1,anniversaryDay:30}});
       assert.equal(texts(r.widget).filter(t=>t==='結婚記念日').length,1);
     });
-    await test(family+': midnight during loading keeps schedule snapshot and requests refresh',async()=>{
+    await test(family+': midnight during loading shows the new calendar day on the first publication',async()=>{
       const now=Date.parse('2030-01-30T23:59:59+09:00'),after=now+1500;
       const event=fixtures()[2];event.title='Next day appointment';
       const r=await run(source,{family,now,afterLocationNow:after,events:[event],data:weatherJSON(after)});
       const tt=texts(r.widget);assert.equal(tt.filter(t=>t==='Next day appointment').length,1);
       const agenda=family==='large'?texts(card(r.widget,'予定')):tt;
-      assert.ok(agenda.includes('明日'));assert.ok(!agenda.includes('今日'));
-      assert.equal(+r.widget.refreshAfterDate,after);
+      assert.ok(agenda.includes('今日'));assert.ok(!agenda.includes('明日'));
+      assert.equal(+r.widget.refreshAfterDate,after+5*60000);
       assert.equal(r.record.calendarReads.some(x=>x.method==='today'),false);
       const todayRead=r.record.calendarReads[0];
       assert.equal(todayRead.start,Date.parse('2030-01-30T00:00:00+09:00'));
       assert.equal(todayRead.end,Date.parse('2030-01-31T00:00:00+09:00'));
+      assert.ok(r.record.calendarReads.some(read=>read.start===todayRead.end&&read.end===todayRead.end+86400000));
+      assert.equal(r.record.requests.filter(url=>url.includes('open-meteo.com')).length,1);
     });
     for(const preview of [false,true])await test(family+': render receipt follows '+(preview?'preview':'publication'),async()=>{
       const r=await run(source,{family,preview});

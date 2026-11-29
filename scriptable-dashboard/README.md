@@ -15,10 +15,14 @@ Remote main:
 
 ## Current release
 
-- Dashboard: `1.89-github`
+- Dashboard: `1.90-github`
 - Loader: `1.7`
 - Target layouts: Medium (calendar first) and Large (weather overview)
 - Preserve local `ORE_DASH_CONFIG` when updating the loader. Do not copy personal settings into this repository.
+
+### v1.90
+
+If a run crosses midnight, reload the new day's Calendar ranges once. Reuse the location and weather requests, recompute the forecast from the dated daily values, and exclude yesterday’s cached forecast. Check the weather age again at display time. Request the next refresh by the earliest event boundary, midnight, forecast expiry or configured interval. The actual Home Screen refresh time is decided by iOS.
 
 ### v1.89
 
