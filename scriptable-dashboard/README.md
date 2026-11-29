@@ -15,10 +15,14 @@ Remote main:
 
 ## Current release
 
-- Dashboard: `1.87-github`
+- Dashboard: `1.88-github`
 - Loader: `1.7`
 - Target layouts: Medium (calendar first) and Large (weather overview)
 - Preserve local `ORE_DASH_CONFIG` when updating the loader. Do not copy personal settings into this repository.
+
+### v1.88
+
+Forecast and city lookup start together after a live fix. A missing city name permits reuse of an eligible forecast from the same rounded GPS cell, including v1.87 entries. Known conflicting city names and GPS/fallback changes remain distinct. The default refresh request is five minutes, with earlier event and deadline boundaries preserved. iOS schedules the actual update. Deadline classification handles common Japanese spellings and ignores explicit no-deadline phrases.
 
 ### v1.87
 

@@ -242,3 +242,52 @@ test('deadline search includes the entire final display day and honors a shorter
   const cap=new Date(NOW);cap.setDate(cap.getDate()+3);
   assert.ok(short.record.calendarReads.some(x=>x.start===+start&&x.end===+cap));
 });
+
+test('weather and city lookup overlap after the GPS fix; refresh honors settings and nearer events',async()=>{
+  let fixAt,cityAt,forecastAt,publishedAt;
+  const result=await render(main,{runtime:null,events:[]},(c,delay)=>{
+    c.Location.current=async()=>{const fix=await delay(1000,{latitude:35.68,longitude:139.76});fixAt=c.Date.now();return fix;};
+    c.Location.reverseGeocode=()=>{cityAt=c.Date.now();return delay(1000,[{locality:'Synthetic'}]);};
+    c.Request.prototype.loadJSON=()=>{forecastAt=c.Date.now();return delay(2000,weatherJSON());};
+    const publish=c.Script.setWidget;c.Script.setWidget=w=>{publishedAt=c.Date.now();publish(w);};
+  });
+  assert.equal(cityAt,fixAt);assert.equal(forecastAt,fixAt);assert.equal(publishedAt-NOW,3000);
+  const widget=result.record.published.at(-1);
+  assert.equal(+widget.refreshAfterDate,publishedAt+5*60000);
+  const configured=await render(main,{events:[],cfg:{refreshMinutes:12}});
+  assert.equal(+configured.record.published.at(-1).refreshAfterDate,NOW+12*60000);
+  const due=NOW+2*60000;
+  const boundary=await render(main,{events:[event('提出〆',due,due+1000,'due')]});
+  assert.equal(+boundary.record.published.at(-1).refreshAfterDate,due);
+});
+test('deadline spellings and negations land in the right section without changing titles',async()=>{
+  for(const [title,deadline] of [
+    ['参加申込締め切り',true],['参加申込〆',true],['資料の提出締切り',true],['参加申し込み〆切り',true],
+    ['資料整理（期限なし）',false],['受付締め切り：無し',false],['無期限の展示',false],
+    ['会食で〆鯖',false],['提出期限（閲覧期限なし）',true]
+  ]){
+    const when=NOW+86400000;
+    const r=await render(main,{runtime:null,events:[event(title,when,when+60000,'x')]});
+    const divider=r.labels.indexOf('予定'), row=r.labels.indexOf(title);
+    assert.ok(row>=0&&divider>=0,title);assert.equal(row<divider,deadline,title);
+    assert.ok(r.labels.includes(deadline?'直近の予定なし':'30日以内の重要期限なし'));
+  }
+});
+test('v1.87 city-hashed slots recover at the same GPS cell when the city cannot resolve',async()=>{
+  const files=new Map();
+  await render(main,{files});
+  const slot=[...files.keys()].find(k=>k.includes('/model-'));
+  assert.ok(slot);
+  const orig=files.get(slot);
+  const opts={files,now:NOW+5*60000,weatherError:true,runtime:null};
+  const offline=await render(main,{...opts,geocodeError:true});
+  has(offline,'前回 12:00推定');has(offline,'現在地・地名不明');assert.equal(files.get(slot),orig);
+  for(const change of [{locationResult:{latitude:36,longitude:140},geocodeError:true},
+    {geocodeResult:[{locality:'Different'}]},{locationError:true},{now:NOW+91*60000,geocodeError:true}]){
+    const other=await render(main,{...opts,...change});
+    has(other,'天気を取得できません');assert.ok(!other.labels.some(t=>t.includes('前回 12:00推定')));
+  }
+  const unnamed=new Map();
+  await render(main,{files:unnamed,geocodeError:true});
+  has(await render(main,{...opts,files:unnamed}),'前回 12:00推定');
+});
