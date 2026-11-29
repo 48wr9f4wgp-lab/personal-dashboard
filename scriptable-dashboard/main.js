@@ -1,11 +1,12 @@
-// 俺専用ダッシュボード v1.89-github
+// 俺専用ダッシュボード v1.90-github
 // Remote main for Scriptable loader.
 // IMPORTANT: Script.complete() は loader 側で呼ぶ。
 
-const VERSION = "1.89-github";
+const VERSION = "1.90-github";
 
 const USER = globalThis.ORE_DASH_CONFIG || {};
-const RUN_NOW = new Date();
+// Calendar snapshot shared by both layouts. Advance it once if acquisition spans midnight.
+let RUN_NOW = new Date();
 
 const CFG = Object.assign({
   fallbackCity:"予備地点",
@@ -212,6 +213,13 @@ function weatherUnavailable(reason="unavailable"){
     temp:null,code:-1,isDay:null,currentPrecip:null,currentRain:null,currentShowers:null,currentSnowfall:null,
     max:null,min:null,rain:null,daily:[],localDate:isoDay(RUN_NOW),sourceTime:"",apiLat:null,apiLon:null},{errorReason:reason,fromCache:false});
 }
+function forecastForDate(daily,localDate){
+  const base=parseISODate(localDate);
+  const days=[0,1,2,3].map(n=>daily.find(day=>day.date===isoDay(addDays(base,n))));
+  const first=days[0]||{};
+  return {max:first.max??null,min:first.min??null,rain:first.rain??null,
+    partial:days.some(day=>!day||[day.code,day.max,day.min,day.rain].some(x=>x===null))};
+}
 function parseWeatherPayload(j,receivedAt=new Date()){
   const missing=weatherUnavailable("invalid-data");
   try{
@@ -246,18 +254,28 @@ function parseWeatherPayload(j,receivedAt=new Date()){
     const currentRain=precipitationAmountOrNull(j.current.rain);
     const currentShowers=precipitationAmountOrNull(j.current.showers);
     const currentSnowfall=precipitationAmountOrNull(j.current.snowfall);
-    const first=daily.find(day=>day.date===localDate)||{};
-    const base=parseISODate(localDate);
-    const required=[0,1,2,3].map(n=>daily.find(day=>day.date===isoDay(addDays(base,n))));
-    const partial=stale||timeUnverified||required.some(day=>!day||[day.code,day.max,day.min,day.rain].some(x=>x===null));
-    return {ok:temp!==null&&code!==null,partial,stale,timeUnverified,temp,code:code===null?-1:code,isDay,
+    const {max,min,rain,partial}=forecastForDate(daily,localDate);
+    return {ok:temp!==null&&code!==null,partial:partial||stale||timeUnverified,stale,timeUnverified,temp,code:code===null?-1:code,isDay,
       currentPrecip,currentRain,currentShowers,currentSnowfall,
-      max:first.max??null,min:first.min??null,rain:first.rain??null,daily,localDate,
+      max,min,rain,daily,localDate,offset,
       validAt,receivedAt,sourceTime:localStamp,sourceLocalDate:localStamp.slice(0,10),
       apiLat:coordinateOrNull(j.latitude,-90,90),apiLon:coordinateOrNull(j.longitude,-180,180)};
   }catch(_){return missing;}
 }
 function usableWeather(value){return !!value&&value.ok&&!value.stale&&!value.timeUnverified;}
+function weatherExpiresAt(weather){
+  const since=weather.fromCache?Math.min(+weather.receivedAt,+weather.validAt):+weather.validAt;
+  // The sample is valid through the inclusive 90-minute boundary.
+  return since+WEATHER_MAX_AGE_MS+1;
+}
+function weatherForDisplay(weather,now){
+  if(!usableWeather(weather))return weather;
+  if(+now>=weatherExpiresAt(weather))return {...weather,stale:true,partial:true};
+  const localDate=new Date(+now+weather.offset*1000).toISOString().slice(0,10);
+  if(localDate===weather.localDate)return weather;
+  if(weather.fromCache)return weatherUnavailable("expired");
+  return {...weather,...forecastForDate(weather.daily,localDate),localDate};
+}
 function weatherPayloadReason(value){
   if(value.stale)return "stale";
   if(value.timeUnverified)return "unverified-time";
@@ -1048,7 +1066,7 @@ function nextRefresh(){
     ...scheduleRows.filter(item=>!item.allDay&&!hasUnannouncedTime(item)).flatMap(item=>[+item.date,+item.endDate])]
     .filter(time=>Number.isFinite(time)&&time>+now);
   return new Date(Math.min(now.getTime()+Math.max(1,minutes===null?5:minutes)*60000,
-    addDays(dayStart(now),1).getTime(),...boundaries));
+    addDays(dayStart(now),1).getTime(),usableWeather(W)?Math.max(+now,weatherExpiresAt(W)):Infinity,...boundaries));
 }
 
 // A conservative 155pt content budget; 141pt compact mode omits only the redundant heading.
@@ -1092,9 +1110,12 @@ function mediumState(events,future,deadlines,weather,position,runtime){
 }
 
 const fetchedAt=new Date(RUN_NOW);
-// Calendar reads do not depend on GPS/geocoding and start immediately.
-const eventsPromise=getEvents(),deadlinePromise=getImportantDeadlines();
-const ann=anniversary(),upcomingPromise=getUpcomingNext(ann);
+async function calendarSnapshot(){
+  const ann=anniversary();
+  const [eventsData,deadlineData,upcomingData]=await Promise.all([getEvents(),getImportantDeadlines(),getUpcomingNext(ann)]);
+  return {ann,eventsData,deadlineData,upcomingData};
+}
+const calendarPromise=calendarSnapshot();
 const coordinatesPromise=getCoordinates();
 const positionPromise=coordinatesPromise.then(resolveCity);
 // The provider needs only coordinates. Resolve the city in parallel and use it for cache validation.
@@ -1106,14 +1127,18 @@ const weatherPromise=coordinatesPromise.then(async coordinates=>{
   if(cached.weather){cached.weather.fetchFailure=result.reason;return cached.weather;}
   return weatherUnavailable("time-budget");
 });
-const [position,W,eventsData,deadlineData,upcomingData]=await Promise.all([
-  positionPromise,weatherPromise,eventsPromise,deadlinePromise,upcomingPromise
-]);
+const [position,acquiredWeather,firstCalendar]=await Promise.all([positionPromise,weatherPromise,calendarPromise]);
+let calendar=firstCalendar,renderedAt=new Date();
+if(!sameCalendarDay(RUN_NOW,renderedAt)){
+  RUN_NOW=renderedAt;
+  calendar=await calendarSnapshot();
+  renderedAt=new Date();
+}
+const {ann,eventsData,deadlineData,upcomingData}=calendar;
+const W=weatherForDisplay(acquiredWeather,renderedAt);
 console.log(locationDiagnostic(position));
 const upcoming7=upcomingData.items;
-// Keep the calendar-day snapshot across midnight, but do not miss a same-day
-// deadline or ending boundary crossed while native requests were outstanding.
-const renderedAt=new Date();
+// An exceptional second clock jump requests an immediate refresh without looping.
 const STATUS_NOW=sameCalendarDay(RUN_NOW,renderedAt)?renderedAt:RUN_NOW;
 
 const todaySchedule=eventsData.items.filter(e=>isAllDayLikeEvent(e)||+new Date(e.endDate)>+STATUS_NOW||(hasUnannouncedTime(e)&&sameCalendarDay(new Date(e.startDate),STATUS_NOW))).slice(0,CFG.maxEvents).map(e=>{

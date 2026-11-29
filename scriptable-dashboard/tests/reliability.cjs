@@ -164,11 +164,68 @@ test('model slots skip identical data, accept corrections, and keep newer foreca
 test('local weather date and units survive timezone and midnight boundaries',async()=>{
   const now=Date.parse('2030-01-30T23:59:59+09:00');
   const crossed=await render(main,{now},(c,delay)=>{c.Request.prototype.loadJSON=()=>delay(1500,weatherJSON(now+1500));});
-  has(crossed,'1/31降水');has(crossed,'1/31 00:00推定');assert.ok(!crossed.labels.includes('今日降水92%'));
+  has(crossed,'1月31日');has(crossed,'今日降水92%');has(crossed,'天気 00:00推定');
   const data=weatherJSON();data.current.time='2030-01-30T03:00Z';
   has(await render(main,{data}),'12:00推定');
   data.current_units={temperature_2m:'°F'};
   has(await render(main,{data}),'天気を取得できません');
+});
+for(const family of ['medium','large']){
+  test('first render after New Year uses the new agenda, deadline, anniversary and forecast '+family,async()=>{
+    const now=Date.parse('2030-12-31T23:59:59+09:00'),midnight=now+1000;
+    const events=[event('前日提出期限',now-60000,now-30000,'old'),
+      event('新年の予定',midnight+60000,midnight+90000,'new'),
+      event('年明け申込締切',midnight+95000,midnight+120000,'due')];
+    let gps=0,forecasts=0;
+    const r=await render(main,{family,now,events,runtime:null,cfg:{anniversaryMonth:1,anniversaryDay:1}},(c,delay)=>{
+      const locate=c.Location.current;c.Location.current=()=>{gps++;return locate();};
+      c.Request.prototype.loadJSON=()=>{forecasts++;return Promise.resolve(weatherJSON(now));};
+      // The weather returns before midnight; Calendar finishes after it.
+      const read=c.CalendarEvent.between;c.CalendarEvent.between=async(a,b)=>delay(1400,await read(a,b));
+    });
+    has(r,'今日');has(r,'新年の予定');has(r,'結婚記念日');has(r,'年明け申込締切');
+    assert.ok(!r.labels.includes('前日提出期限'));has(r,'今日降水60%');has(r,'12/31 23:59推定');
+    assert.equal(+r.record.published[0].refreshAfterDate,midnight+60000);
+    assert.equal(gps,1);assert.equal(forecasts,1);assert.equal(r.record.published.length,1);
+  });
+  test('request refresh at forecast expiry and suppress weather expiring during a slow Calendar read '+family,async()=>{
+    const now=Date.parse('2030-01-30T12:29:59+09:00'),data=weatherJSON(now-89*60000-59000);
+    const opts={family,now,data,events:[],runtime:null};
+    const fresh=await render(main,opts);
+    has(fresh,'11:00推定');assert.equal(+fresh.record.published[0].refreshAfterDate,now+1001);
+    const slow=await render(main,opts,(c,delay)=>{c.CalendarEvent.between=()=>delay(1500,[]);});
+    has(slow,'天気データ古い');assert.ok(!slow.labels.some(t=>t.includes('11:00推定')));
+    assert.equal(+slow.record.published[0].refreshAfterDate,now+1500+5*60000);
+  });
+}
+test('new-day Calendar failure is disclosed while weather is retained and never refetched',async()=>{
+  const now=Date.parse('2030-12-31T23:59:59+09:00');
+  const r=await render(main,{now,runtime:null,events:[event('年末提出期限',now-60000,now-30000,'old')]},(c,delay)=>{
+    let reads=0;
+    const read=c.CalendarEvent.between;
+    c.CalendarEvent.between=async(a,b)=>{if(++reads>3)throw Error('Access lost');return read(a,b);};
+    c.Request.prototype.loadJSON=()=>delay(1500,weatherJSON(now+1500));
+  });
+  has(r,'1月1日');has(r,'取得失敗');has(r,'今日降水92%');assert.ok(!r.labels.includes('年末提出期限'));
+  assert.equal(r.record.requests.length,1);assert.equal(r.record.published.length,1);
+});
+test('an offline forecast expiring at midnight cannot appear as the new day’s weather',async()=>{
+  const now=Date.parse('2030-12-31T23:59:59+09:00'),files=new Map();
+  await render(main,{files,now:now-60000});
+  const r=await render(main,{files,now,weatherError:true,events:[]},(c,delay)=>{
+    c.CalendarEvent.between=()=>delay(1600,[]);
+  });
+  assert.ok(r.record.logs.some(line=>line.includes('source=cache')));
+  has(r,'1月1日');has(r,'天気を取得できません');
+  assert.ok(!r.labels.some(t=>/降水\d|前回 .*推定/.test(t)));
+});
+test('cache expiry uses the earlier of the save time and forecast time on both sides of the boundary',async()=>{
+  const files=new Map();
+  await render(main,{now:NOW,files,data:weatherJSON(NOW+5*60000)});
+  const before=await render(main,{files,now:NOW+89*60000,weatherError:true,events:[]});
+  has(before,'前回 12:05推定');assert.equal(+before.record.published[0].refreshAfterDate,NOW+90*60000+1);
+  const after=await render(main,{files,now:NOW+90*60000+1,weatherError:true,events:[]});
+  has(after,'天気を取得できません');assert.ok(!after.labels.some(t=>t.includes('前回 12:05推定')));
 });
 test('freezing precipitation and partial day cells are explicit; diagnostics omit locations',async()=>{
   for(const code of [56,57,66,67]){
