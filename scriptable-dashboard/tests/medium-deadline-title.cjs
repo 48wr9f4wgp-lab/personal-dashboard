@@ -5,9 +5,9 @@ process.env.TZ='Asia/Tokyo';
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const assert=require('node:assert/strict'),crypto=require('node:crypto');
 const root=path.dirname(__dirname),source=fs.readFileSync(process.argv[2]||path.join(root,'main.js'),'utf8');
-// Intentional v1.86 forecast rendering; normal dimensions/agenda remain fixed.
+// Intentional v1.87 direct-mode and location rendering; normal dimensions/agenda remain fixed.
 // Loader is pinned to v1.7 bytes. Native fit is not hash-tested.
-const baseHash={large:'a6f891b70cc3069d46ad3d81cfd3d06e5eb4537cfd64e55f31bb14bfb3df49be',medium:'26ea264ab7053fd9cd48bffc5bbd58fb88e5d0bfe8c5c73ad4dc64a04db44396',loader:'553d0ef96a74905d7ac1c7e31fefdb2b2388f3f69fab33ff0d36505911d50c58'};
+const baseHash={large:'c0af9892c8cd14463c56862236d0dc1013644f1a4d59e9d72b2edc7c5be63cff',medium:'5c0b744059d4bbf2f0e4000c333ef68fdb209ee9cd27e07b03209f77c3638d5c',loader:'553d0ef96a74905d7ac1c7e31fefdb2b2388f3f69fab33ff0d36505911d50c58'};
 const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
 const prefixEnd=source.indexOf('const fetchedAt=new Date(RUN_NOW);');
 assert.ok(prefixEnd>0,'real function prefix not found');
@@ -84,8 +84,8 @@ test('No new clock/status data is invented for a record without an explicit time
 test('Malformed session parser values fail closed',()=>{
   assert.ok(upcoming.compact);for(const value of [null,undefined,0,{},[]])assert.equal(upcoming.compact(value),null);
 });
-test('Large renderer matches v1.86 forecast rendering',()=>assert.equal(sha(source.slice(source.indexOf('// LARGE'))),baseHash.large));
-test('Medium renderer matches v1.86 forecast rendering with unchanged geometry',()=>assert.equal(sha(source.slice(source.indexOf('// MEDIUM'),source.indexOf('// LARGE'))),baseHash.medium));
+test('Large renderer matches v1.87 direct-mode and location rendering',()=>assert.equal(sha(source.slice(source.indexOf('// LARGE'))),baseHash.large));
+test('Medium renderer matches v1.87 direct-mode and location rendering with unchanged geometry',()=>assert.equal(sha(source.slice(source.indexOf('// MEDIUM'),source.indexOf('// LARGE'))),baseHash.medium));
 test('Loader matches v1.7 bytes',()=>assert.equal(sha(fs.readFileSync(path.join(root,'loader.js'))),baseHash.loader));
 const failed=results.filter(r=>r.status==='FAIL');
 for(const result of results)console.log(result.status+' '+result.name+(result.error?'\n'+result.error:''));

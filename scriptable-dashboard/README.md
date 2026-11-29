@@ -15,10 +15,14 @@ Remote main:
 
 ## Current release
 
-- Dashboard: `1.86-github`
+- Dashboard: `1.87-github`
 - Loader: `1.7`
 - Target layouts: Medium (calendar first) and Large (weather overview)
 - Preserve local `ORE_DASH_CONFIG` when updating the loader. Do not copy personal settings into this repository.
+
+### v1.87
+
+The same main.js can be pasted directly into Scriptable. Direct execution has no code-source warning and fetches no code from GitHub. A home widget allows a live location fix up to six seconds in direct mode, with one retry after transient rejection or invalid coordinates. The city lookup has a separate time allowance. Without an explicitly configured backup location, a failed fix leaves weather unavailable. Deadlines are read only through the displayed date range or an earlier configured search limit.
 
 ### v1.86 and Loader 1.7
 

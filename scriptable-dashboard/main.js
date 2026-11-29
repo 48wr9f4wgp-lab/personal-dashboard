@@ -1,16 +1,16 @@
-// 俺専用ダッシュボード v1.86-github
+// 俺専用ダッシュボード v1.87-github
 // Remote main for Scriptable loader.
 // IMPORTANT: Script.complete() は loader 側で呼ぶ。
 
-const VERSION = "1.86-github";
+const VERSION = "1.87-github";
 
 const USER = globalThis.ORE_DASH_CONFIG || {};
 const RUN_NOW = new Date();
 
 const CFG = Object.assign({
-  fallbackCity:"現在地",
-  fallbackLat:35.6812,
-  fallbackLon:139.7671,
+  fallbackCity:"予備地点",
+  fallbackLat:null,
+  fallbackLon:null,
   maxEvents:6,
   deadlineLookAheadDays:180,
   deadlineDisplayDays:30,
@@ -74,25 +74,6 @@ function calName(x){return x.calendar&&x.calendar.title?normalize(x.calendar.tit
 function mkCard(p){const c=p.addStack();c.layoutVertically();c.backgroundColor=C.card;c.cornerRadius=14;c.setPadding(10,11,10,11);return c;}
 function section(p,symbol,title,color){const r=p.addStack();r.centerAlignContent();icon(r,symbol,color,12);r.addSpacer(5);const t=r.addText(title);t.font=Font.boldSystemFont(12);t.textColor=C.text;return r;}
 
-// Bounds the await, not the native GPS operation. Late completion never rewrites a widget.
-// Timer uses milliseconds: https://docs.scriptable.app/timer/
-function boundedCall(start,milliseconds){
-  return new Promise(resolve=>{
-    let settled=false,timer=null;
-    const finish=result=>{
-      if(settled)return;settled=true;
-      try{if(timer)timer.invalidate();}catch(_){}
-      resolve(result);
-    };
-    try{
-      if(typeof Timer==="undefined"||typeof Timer.schedule!=="function"){
-        finish({ok:false,reason:"timer-unavailable"});return;
-      }
-      timer=Timer.schedule(milliseconds,false,()=>finish({ok:false,reason:"timeout"}));
-      Promise.resolve().then(start).then(value=>finish({ok:true,value}),()=>finish({ok:false,reason:"failed"}));
-    }catch(_){finish({ok:false,reason:"failed"});}
-  });
-}
 // Bound independent reads so one stalled native API does not hide the others.
 function componentGuard(label,start,ms){
   return new Promise(resolve=>{
@@ -121,25 +102,45 @@ async function calendarRead(start,end,label){
   return result.value;
 }
 function fallbackPosition(reason){
-  return {ok:false,cityOK:false,city:normalize(CFG.fallbackCity)||"予備地点",
-    lat:coordinateOrNull(CFG.fallbackLat,-90,90),lon:coordinateOrNull(CFG.fallbackLon,-180,180),
-    reason,locationReason:reason,geocodeReason:"not-requested"};
+  const lat=coordinateOrNull(CFG.fallbackLat,-90,90),lon=coordinateOrNull(CFG.fallbackLon,-180,180);
+  const configured=lat!==null&&lon!==null;
+  return {ok:false,cityOK:false,configured,city:configured?(normalize(CFG.fallbackCity)||"予備地点"):"位置情報未取得",
+    lat,lon,reason,locationReason:reason,geocodeReason:"not-requested"};
 }
 function publishDashboard(widget,family){
   if(typeof __ORE_STAGE__==="function"){__ORE_STAGE__(widget,family);return;}
   if(config.runsInWidget){Script.setWidget(widget);return;}
   return family==="large"?widget.presentLarge():widget.presentMedium();
 }
-async function getPosition(active=()=>true){
-  const fallback=fallbackPosition;
-  const result=await boundedCall(()=>{
-    Location.setAccuracyToThreeKilometers();return Location.current();
-  },config.runsInWidget?2500:4000);
-  if(!result.ok)return fallback(result.reason);
-  if(!active())return fallback("timeout");
-  const loc=result.value||{},lat=coordinateOrNull(loc.latitude,-90,90),lon=coordinateOrNull(loc.longitude,-180,180);
-  if(lat===null||lon===null)return fallback("invalid-coordinates");
-  const geocode=await boundedCall(()=>Location.reverseGeocode(lat,lon,"ja_JP"),config.runsInWidget?1500:2000);
+async function getPosition(){
+  const widget=config.runsInWidget;
+  const staged=typeof __ORE_STAGE__==="function";
+  const fixBudget=widget?(staged?4000:6000):(staged?6000:12000);
+  const cityBudget=widget?1500:2000;
+  const finishBy=Date.now()+(staged?(widget?4300:6300):fixBudget+cityBudget);
+  const fix=await componentGuard("position",async active=>{
+    Location.setAccuracyToThreeKilometers();
+    for(let attempt=0;attempt<2&&active();attempt++){
+      let loc;
+      try{
+        loc=await Location.current();
+      }catch(error){
+        const message=String(error?.message||error);
+        if(attempt===1||/denied|not authori[sz]ed|restrict|拒否|許可されていません/i.test(message))throw error;
+        continue;
+      }
+      const lat=coordinateOrNull(loc?.latitude,-90,90),lon=coordinateOrNull(loc?.longitude,-180,180);
+      if(lat!==null&&lon!==null&&!(loc.horizontalAccuracy<0))return {lat,lon};
+    }
+    return null;
+  },fixBudget);
+  if(!fix.ok||!fix.value)return fallbackPosition(fix.ok?"invalid-coordinates":fix.reason);
+  const {lat,lon}=fix.value;
+  // Keep the fix even when a slow city lookup exhausts its own time allowance.
+  const remaining=Math.min(cityBudget,finishBy-Date.now());
+  const geocode=remaining>0
+    ?await componentGuard("geocode",()=>Location.reverseGeocode(lat,lon,"ja_JP"),remaining)
+    :{ok:false,reason:"timeout"};
   const place=geocode.ok&&Array.isArray(geocode.value)?geocode.value[0]:null;
   const city=place&&((typeof place.locality==="string"?normalize(place.locality):"")||(typeof place.subLocality==="string"?normalize(place.subLocality):""));
   const geocodeReason=!geocode.ok?geocode.reason:!place?"empty-result":city?"ok":"name-missing";
@@ -536,8 +537,11 @@ async function getImportantDeadlines(){
   const out={ok:false,items:[]};
   try{
     const now=new Date(RUN_NOW);
-    const endSearch=addDays(now,CFG.deadlineLookAheadDays);
-    const es=await calendarRead(dayStart(now),endSearch,"calendar-deadlines");
+    const start=dayStart(now);
+    // The exclusive end includes the entire last display day, even across DST.
+    const visibleEnd=addDays(start,Number(CFG.deadlineDisplayDays)+1);
+    const endSearch=new Date(Math.min(+visibleEnd,+addDays(now,CFG.deadlineLookAheadDays)));
+    const es=await calendarRead(start,endSearch,"calendar-deadlines");
     out.ok=true;
 
     const seen=new Set();
@@ -1029,13 +1033,18 @@ function fixedRow(parent,width,height){const row=parent.addStack();row.size=new 
 function centeredRow(parent,width,height,draw){
   const row=fixedRow(parent,width,height);row.addSpacer();draw(row);row.addSpacer();return row;
 }
+function loaderWarning(){
+  const runtime=globalThis.ORE_DASH_RUNTIME;
+  if(!runtime||runtime.codeSource==="network")return "";
+  return runtime.codeSource==="lastGood"?"前回コード":"取得元不明";
+}
 function mediumState(events,future,deadlines,weather,position,runtime){
   const issues=[];
   if(!events.ok&&!future.ok)issues.push("予定未取得");
   else if(!events.ok||!future.ok)issues.push("予定一部未取得");
   if(!deadlines.ok)issues.push("期限未取得");
   else if(deadlines.partial)issues.push("期限一部未取得");
-  if(!position.ok)issues.push("予備地点");
+  if(!position.ok)issues.push(position.configured?"予備地点":"位置情報未取得");
   else if(position.cityOK===false)issues.push("地名未取得");
   if(!weather.ok)issues.push("天気未取得");
   else if(weather.stale)issues.push("天気データ古い");
@@ -1050,8 +1059,7 @@ const fetchedAt=new Date(RUN_NOW);
 // Calendar reads do not depend on GPS/geocoding and start immediately.
 const eventsPromise=getEvents(),deadlinePromise=getImportantDeadlines();
 const ann=anniversary(),upcomingPromise=getUpcomingNext(ann);
-const positionPromise=componentGuard("position",active=>getPosition(active),config.runsInWidget?4300:6300)
-  .then(result=>result.ok?result.value:fallbackPosition(result.reason));
+const positionPromise=getPosition();
 const weatherPromise=positionPromise.then(async pos=>{
   const result=await componentGuard("weather",active=>getWeather(pos,active),config.runsInWidget?5500:9700);
   if(result.ok)return result.value;
@@ -1125,7 +1133,7 @@ if(resolveFamily()==="medium"){
   const mediumWeatherUsable=W.ok&&!W.stale&&!W.timeUnverified;
   const mediumForecastDays=forecastGrid(W);
   const mediumForecastUsable=mediumWeatherUsable&&mediumForecastDays.some(day=>day.code!==null||day.max!==null||day.min!==null);
-  const codeSourceWarning=runtime.codeSource==="lastGood"?"前回コード":runtime.codeSource==="network"?"":"取得元不明";
+  const codeSourceWarning=loaderWarning();
   const dataIssues=state.issues.filter(issue=>issue!=="前回コード");
   const dataLabel=dataIssues.length>1?"一部未取得":(dataIssues[0]||"");
   // Compact warnings can occupy the usual timestamp line; keep cached provenance visible.
@@ -1155,7 +1163,7 @@ if(resolveFamily()==="medium"){
   singleText(dateNumber,RUN_NOW.getDate(),Font.boldSystemFont(26),C.text);dateRow.addSpacer(5);
   const dateMeta=dateRow.addStack();dateMeta.layoutVertically();dateMeta.size=new Size(leftWidth-44,26);
   singleText(dateMeta,(RUN_NOW.getMonth()+1)+"月 "+["日","月","火","水","木","金","土"][RUN_NOW.getDay()],Font.semiboldSystemFont(11),C.text);
-  singleText(dateMeta,shorten((position.ok?"":"予備 ")+position.city,9),Font.mediumSystemFont(9),C.sub);
+  singleText(dateMeta,shorten((position.configured?"予備 ":"")+position.city,9),Font.mediumSystemFont(9),C.sub);
   dateRow.addSpacer();
   const current=fixedRow(left,leftWidth,14);
   if(M.compact&&codeSourceWarning){
@@ -1348,11 +1356,11 @@ function largeDeadlineCountdown(item){return deadlineCountdown(item);}
 function largeAgendaTitle(item){return eventDisplayTitle(item);}
 function largeWeatherLocation(parent,maxWidth){
   // Give the city all remaining width, not a tight heuristic glyph width.
-  const markerWidth=position.ok?0:64,gap=position.ok?0:4;
+  const markerWidth=position.configured?64:0,gap=position.configured?4:0;
   const cityWidth=Math.max(1,maxWidth-markerWidth-gap);
   const cityBox=largeTextCell(parent,cityWidth,14);
   singleText(cityBox,position.city,Font.mediumSystemFont(10),C.sub);cityBox.addSpacer();
-  if(!position.ok){
+  if(position.configured){
     parent.addSpacer(gap);
     const marker=largeTextCell(parent,markerWidth,14);
     singleText(marker,"〈代替地点〉",Font.mediumSystemFont(9),C.orange);marker.addSpacer();
@@ -1362,7 +1370,7 @@ function largeForecastHeading(parent,width){
   // Every column has a fixed, zero-padding box. The optional section caption yields
   // to location/disclosure; rain and clock columns never borrow the city's width.
   const row=largeTextCell(parent,width,14),gap=4,rainWidth=88,captionWidth=50;
-  const markerWidth=position.ok?0:68;
+  const markerWidth=position.configured?68:0;
   const cityFloor=Math.max(80,Math.min(160,Math.ceil(estimatedTextWidth(position.city,10)+20)));
   const captionFits=width-rainWidth-gap-captionWidth-gap-markerWidth>=cityFloor;
   if(captionFits){
@@ -1391,7 +1399,7 @@ placeLine.addSpacer();
 if(!position.ok){
   // Also disclose fallback beside the top weather time, not only the forecast grid.
   const badge=largeTextCell(placeLine,80,17);badge.addSpacer();
-  singleText(badge,"代替地点の天気",Font.mediumSystemFont(9),C.orange);
+  singleText(badge,position.configured?"代替地点の天気":"位置情報未取得",Font.mediumSystemFont(9),C.orange);
 }
 if(largeWeatherUsable){
   const asOfLine=fixedRow(identity,identityWidth,13),asOf=weatherAsOfLabel(W);
@@ -1441,7 +1449,7 @@ const sh=fixedRow(scheduleCard,contentWidth,L.agendaHeading);
 singleText(sh,"予定",Font.semiboldSystemFont(11),C.sub);sh.addSpacer(7);
 sh.addSpacer();
 const schedulePartial=!eventsData.ok||!upcomingData.ok;
-const codeSourceWarning=runtime.codeSource==="lastGood"?"前回コード":runtime.codeSource==="network"?"":"取得元不明";
+const codeSourceWarning=loaderWarning();
 if(deadlineData.partial){singleText(sh,"期限一部未取得",Font.mediumSystemFont(8),C.orange);sh.addSpacer(4);}
 if(actionableDeadlines.length>largeDeadlines.length){singleText(sh,"期限は直近2件",Font.mediumSystemFont(8),C.sub);sh.addSpacer(6);}
 if(codeSourceWarning){singleText(sh,codeSourceWarning,Font.semiboldSystemFont(9),C.orange);if(schedulePartial)sh.addSpacer(6);}
