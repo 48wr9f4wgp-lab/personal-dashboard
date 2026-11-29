@@ -12,7 +12,8 @@ const helpers = new Function('require','__dirname',
   fixture.slice(0,fixture.indexOf('async function main(){'))+'\nreturn {env,texts,weatherJSON,NOW,CACHE};')(require,__dirname);
 const {env,texts,weatherJSON,NOW,CACHE} = helpers;
 const previous = '/documents/ore-dashboard-loader/main.previous.js';
-const stalled = 'const VERSION="1.86-github"; await new Promise(()=>{});';
+const release = /const VERSION\s*=\s*"([^"]+)"/.exec(main)[1];
+const stalled = 'const VERSION='+JSON.stringify(release)+'; await new Promise(()=>{});';
 const never = () => new Promise(()=>{});
 const flush = () => new Promise(resolve=>setImmediate(resolve));
 
@@ -100,13 +101,13 @@ test('manual family resolves consistently regardless of capitalization',async()=
 });
 test('only successfully rendered code is kept in the two newest generation files',async()=>{
   const files=new Map([[CACHE,stalled]]);
-  for(const v of ['1.85','1.86','1.87']){
-    await render(loader,{files,remoteCode:main.replaceAll('1.86-github',v+'-github')});
+  for(const v of ['8.01','8.02','8.03']){
+    await render(loader,{files,remoteCode:main.replaceAll(release,v+'-github')});
   }
   const copies=[...files].filter(([name])=>name.includes('/rendered-'));
   assert.equal(copies.length,2);assert.ok(copies.every(([,body])=>body!==stalled));
   const r=await render(loader,{files,remoteCode:main});
-  assert.equal(r.context.ORE_DASH_RUNTIME.version,'1.87-github');has(r,'前回コード');
+  assert.equal(r.context.ORE_DASH_RUNTIME.version,'8.03-github');has(r,'前回コード');
 });
 test('separate Calendar records survive at equal times, including deadlines',async()=>{
   for(const [title,offset] of [['Synthetic event',3600000],['Synthetic event',86400000],['合成提出期限',86400000]]){
@@ -180,7 +181,7 @@ test('completed launch survives a marker cleanup failure',async()=>{
   const next=await render(loader,{files,now:NOW+60000});has(next,'Schedule today');
 });
 test('first migration preserves the last working legacy release',async()=>{
-  const old=main.replaceAll('1.86-github','1.85-github');
+  const old=main.replaceAll(release,'1.85-github');
   const r=await render(loader,{cache:old});
   assert.equal(r.files.get('/documents/ore-dashboard-loader/rendered-100085.js'),old);
   assert.equal(r.files.get(CACHE),main);
@@ -194,4 +195,50 @@ test('partial temperatures retain the known half',async()=>{
       assert.ok(r.labels.includes(String(data.daily[other][1])));
     }
   }
+});
+
+test('direct widgets keep slow live fixes even when city lookup stalls',async()=>{
+  for(const family of ['medium','large']){
+    const r=await render(main,{family,runtime:null},(c,delay)=>{
+      c.Location.current=()=>delay(5200,{latitude:36.5,longitude:138.5});
+      c.Location.reverseGeocode=never;
+    });
+    assert.equal(r.done,true);has(r,'Schedule today');
+    assert.ok(r.record.requests.some(url=>new URL(url).searchParams.get('latitude')==='36.5'));
+    assert.ok(!r.labels.includes('取得元不明'));
+    assert.ok(r.record.logs.includes('[location] source=current gps=ok geocode=timeout'));
+  }
+});
+test('retry a settled transient rejection or an invalid fix once',async()=>{
+  for(const first of [()=>Promise.reject(Error('temporarily unavailable')),()=>({latitude:400}),()=>({latitude:40,longitude:140,horizontalAccuracy:-1})]){
+    let calls=0;
+    const r=await render(main,{runtime:null},c=>{
+      c.Location.current=async()=>++calls===1?first():{latitude:38,longitude:138};
+    });
+    assert.equal(calls,2);has(r,'テスト市');
+    assert.ok(r.record.requests.some(url=>new URL(url).searchParams.get('latitude')==='38'));
+  }
+});
+test('live fix denial and a stalled request do not start repeated reads or fetch default-city weather',async()=>{
+  for(const fail of [never,()=>Promise.reject(Error('permission denied'))]){
+    let calls=0;
+    const r=await render(main,{runtime:null},c=>{
+      delete c.ORE_DASH_CONFIG;
+      c.Location.current=()=>{calls++;return fail();};
+    });
+    assert.equal(calls,1);assert.equal(r.done,true);has(r,'位置情報未取得');has(r,'Schedule today');
+    assert.equal(r.record.requests.length,0);assert.ok(!r.labels.includes('代替地点の天気'));
+  }
+});
+test('deadline search includes the entire final display day and honors a shorter search limit',async()=>{
+  const start=new Date(NOW);start.setHours(0,0,0,0);
+  const exclusive=new Date(start);exclusive.setDate(exclusive.getDate()+31);
+  const last=+exclusive-60000;
+  const records=[event('最終日の申込期限',last,+exclusive,'inside'),event('翌日分の申込期限',+exclusive,+exclusive+60000,'outside')];
+  const r=await render(main,{runtime:null,events:records});
+  const scan=r.record.calendarReads.find(x=>x.start===+start&&x.end===+exclusive);
+  assert.ok(scan);has(r,'最終日の申込期限');assert.ok(!r.labels.includes('翌日分の申込期限'));
+  const short=await render(main,{events:records,cfg:{deadlineLookAheadDays:3}});
+  const cap=new Date(NOW);cap.setDate(cap.getDate()+3);
+  assert.ok(short.record.calendarReads.some(x=>x.start===+start&&x.end===+cap));
 });
