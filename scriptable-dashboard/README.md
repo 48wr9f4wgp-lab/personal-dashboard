@@ -1,6 +1,6 @@
 # Personal Dashboard
 
-Personal iPhone dashboard loaded by Scriptable from GitHub.
+Personal iPhone dashboard for Scriptable. Paste the complete `main.js` into the device script for direct use. Calendar and weather refresh on widget runs. Install source updates by replacing the script with the new complete version.
 
 ## Architecture
 - `loader.js` — tiny one-time Scriptable loader.
@@ -15,10 +15,14 @@ Remote main:
 
 ## Current release
 
-- Dashboard: `1.88-github`
+- Dashboard: `1.89-github`
 - Loader: `1.7`
 - Target layouts: Medium (calendar first) and Large (weather overview)
 - Preserve local `ORE_DASH_CONFIG` when updating the loader. Do not copy personal settings into this repository.
+
+### v1.89
+
+An older weather response with missing daily values or an unsuccessful cache write now defers to a newer valid forecast for the same location. Repeated identical forecasts skip the cache write while preserving live status. A correction at the same provider timestamp is still saved. Deadline titles retain years and date ranges, and explicit phrases such as 締切日なし and 期限の設定なし stay in the ordinary agenda.
 
 ### v1.88
 

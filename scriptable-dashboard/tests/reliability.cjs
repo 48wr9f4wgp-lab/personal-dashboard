@@ -143,6 +143,24 @@ test('a damaged six-day cache is rejected and an older valid model cannot displa
   files.set(target,JSON.stringify(damaged));
   const r=await render(main,{files,weatherError:true});has(r,'天気を取得できません');
 });
+test('model slots skip identical data, accept corrections, and keep newer forecasts ahead of partial data',async()=>{
+  const files=new Map(), data=weatherJSON(NOW);
+  const run=(now,data,opts={})=>render(main,{runtime:null,files,now,data,...opts});
+  await run(NOW,data);
+  const same=await run(NOW+60000,data);
+  assert.equal(same.record.writes.length,0);
+  assert.ok(same.record.logs.some(line=>line.includes('source=network')&&line.includes('save=unchanged')));
+  data.current.temperature_2m=25;
+  const corrected=await run(NOW+120000,data);
+  assert.ok(corrected.record.logs.some(line=>line.includes('save=saved')));
+  const newer=weatherJSON(NOW+5*60000);
+  await run(NOW+5*60000,newer);
+  has(await run(NOW+6*60000,data),'前回 12:05推定');
+  data.daily.weather_code[2]=null;
+  has(await run(NOW+7*60000,data),'前回 12:05推定');
+  const moved=await run(NOW+7*60000,data,{locationResult:{latitude:36,longitude:140}});
+  has(moved,'天気 12:00推定');assert.ok(!moved.labels.some(t=>t.includes('前回')));
+});
 test('local weather date and units survive timezone and midnight boundaries',async()=>{
   const now=Date.parse('2030-01-30T23:59:59+09:00');
   const crossed=await render(main,{now},(c,delay)=>{c.Request.prototype.loadJSON=()=>delay(1500,weatherJSON(now+1500));});
@@ -264,7 +282,10 @@ test('deadline spellings and negations land in the right section without changin
   for(const [title,deadline] of [
     ['参加申込締め切り',true],['参加申込〆',true],['資料の提出締切り',true],['参加申し込み〆切り',true],
     ['資料整理（期限なし）',false],['受付締め切り：無し',false],['無期限の展示',false],
-    ['会食で〆鯖',false],['提出期限（閲覧期限なし）',true]
+    ['会食で〆鯖',false],['提出期限（閲覧期限なし）',true],
+    ['参加申込締切日なし',false],['資料整理（提出期限の設定なし）',false],
+    ['受付締切日は設定がありません',false],['資料整理（期限のない作業）',false],
+    ['提出期限（閲覧期限の設定なし）',true],['参加申込締切日のお知らせ',true]
   ]){
     const when=NOW+86400000;
     const r=await render(main,{runtime:null,events:[event(title,when,when+60000,'x')]});
