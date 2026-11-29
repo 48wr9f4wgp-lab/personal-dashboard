@@ -279,10 +279,9 @@ async function main(){
       assert.ok(tt.includes('Schedule all day'));assert.ok(!tt.includes('Schedule ended'));assert.ok(!tt.includes('【中止】Schedule cancelled'));
     });
   }
-  for(const dark of [false,true])for(const runtime of [{codeSource:'network'},{codeSource:'lastGood'},null,{}]){
+  for(const dark of [false,true])for(const [runtime,label] of [[{codeSource:'network'},''],[{codeSource:'lastGood'},'前回コード'],[null,''],[{},'取得元不明']]){
     await test('Large source warning, '+(dark?'dark':'light')+', '+JSON.stringify(runtime),async()=>{
       const r=await run(source,{dark,runtime});const tt=texts(r.widget);
-      const label=runtime?.codeSource==='lastGood'?'前回コード':runtime?.codeSource==='network'?'':'取得元不明';
       assert.equal(tt.includes('前回コード'),label==='前回コード');assert.equal(tt.includes('取得元不明'),label==='取得元不明');
       if(label){const n=nodes(r.widget,'text').find(x=>x.text===label);assert.equal(n.lineLimit,1);assert.equal(n.minimumScaleFactor,1);assert.equal(n.textColor.hex,dark?'#FF9F0A':'#A64B00');}
       const sc=card(r.widget,'予定');assert.ok(sc);assert.ok(texts(sc).includes('Schedule today'));
