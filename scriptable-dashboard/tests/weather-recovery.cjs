@@ -104,10 +104,14 @@ async function main(){
   const night=Date.parse('2030-01-30T23:55:00+09:00');const {files}=await seeded({now:night});
   const r=await scenario({files,now:night+10*60000,responses:failures()});assert.ok(!r.fetchLog.includes('source=cache'));assert.ok(!forecast(r.widget));
  });
+ for(const family of ['medium','large'])await test('Legacy single-file cache works without a city '+family,async()=>{
+  const {files}=await seeded({family});
+  const r=await scenario({family,files,now:NOW+5*60000,geocodeResult:[],responses:failures()});
+  assert.ok(r.fetchLog.includes('source=cache'));assert.ok(texts(r.widget).some(t=>t.includes('前回 12:00推定')));
+ });
  for(const change of [
   {locationResult:{latitude:36.3,longitude:139.4}},
   {geocodeResult:[{locality:'Different synthetic city'}]},
-  {geocodeResult:[]},
   {locationError:true}
  ])await test('Different location scope rejects old weather '+JSON.stringify(change),async()=>{
   const {files}=await seeded();const r=await scenario({...change,files,responses:failures()});

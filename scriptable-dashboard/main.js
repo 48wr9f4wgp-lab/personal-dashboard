@@ -1,8 +1,8 @@
-// 俺専用ダッシュボード v1.87-github
+// 俺専用ダッシュボード v1.88-github
 // Remote main for Scriptable loader.
 // IMPORTANT: Script.complete() は loader 側で呼ぶ。
 
-const VERSION = "1.87-github";
+const VERSION = "1.88-github";
 
 const USER = globalThis.ORE_DASH_CONFIG || {};
 const RUN_NOW = new Date();
@@ -17,12 +17,12 @@ const CFG = Object.assign({
   deadlineMaxItems:4,
   anniversaryMonth:null,
   anniversaryDay:null,
-  refreshMinutes:15,
+  refreshMinutes:5,
   previewFamily:"medium",
   calendarOpenURL:"calshow:"
 }, USER.cfg || {});
 
-const DEADLINE_KEYWORDS = ["締切","〆切","期限","払込期限","納入期限","提出期限","申込期限","申請期限","回答期限","最終日","必着"];
+const UNRESOLVED_CITY = "現在地・地名不明";
 
 const C = {
   bg:Color.dynamic(new Color("#F2F2F7"),new Color("#0B0B0D")),
@@ -47,7 +47,6 @@ function shorten(v,n){
     ?Array.from(new Intl.Segmenter("ja",{granularity:"grapheme"}).segment(v),x=>x.segment):Array.from(v);
   return parts.length<=n?v:parts.slice(0,Math.max(0,n-1)).join("")+"…";
 }
-function any(text,keys){text=normalize(text);return keys.some(k=>text.includes(k));}
 function fmtTime(d,allDay=false){if(allDay)return "終日";const f=new DateFormatter();f.dateFormat="HH:mm";return f.string(d);}
 function fmtDate(d){const f=new DateFormatter();f.locale="ja_JP";f.dateFormat="M/d";return f.string(d);}
 function forecastDayLabel(iso){
@@ -112,7 +111,7 @@ function publishDashboard(widget,family){
   if(config.runsInWidget){Script.setWidget(widget);return;}
   return family==="large"?widget.presentLarge():widget.presentMedium();
 }
-async function getPosition(){
+async function getCoordinates(){
   const widget=config.runsInWidget;
   const staged=typeof __ORE_STAGE__==="function";
   const fixBudget=widget?(staged?4000:6000):(staged?6000:12000);
@@ -135,16 +134,20 @@ async function getPosition(){
     return null;
   },fixBudget);
   if(!fix.ok||!fix.value)return fallbackPosition(fix.ok?"invalid-coordinates":fix.reason);
-  const {lat,lon}=fix.value;
+  return {ok:true,...fix.value,cityLookupUntil:Math.min(finishBy,Date.now()+cityBudget)};
+}
+async function resolveCity(coordinates){
+  if(!coordinates.ok)return coordinates;
+  const {lat,lon,cityLookupUntil}=coordinates;
   // Keep the fix even when a slow city lookup exhausts its own time allowance.
-  const remaining=Math.min(cityBudget,finishBy-Date.now());
+  const remaining=cityLookupUntil-Date.now();
   const geocode=remaining>0
     ?await componentGuard("geocode",()=>Location.reverseGeocode(lat,lon,"ja_JP"),remaining)
     :{ok:false,reason:"timeout"};
   const place=geocode.ok&&Array.isArray(geocode.value)?geocode.value[0]:null;
   const city=place&&((typeof place.locality==="string"?normalize(place.locality):"")||(typeof place.subLocality==="string"?normalize(place.subLocality):""));
   const geocodeReason=!geocode.ok?geocode.reason:!place?"empty-result":city?"ok":"name-missing";
-  return {ok:true,cityOK:!!city,city:city||"現在地・地名不明",lat,lon,
+  return {ok:true,cityOK:!!city,city:city||UNRESOLVED_CITY,lat,lon,
     reason:city?"":"geocode-unavailable",locationReason:"ok",geocodeReason};
 }
 
@@ -309,7 +312,7 @@ function weatherRetryPause(){
 function weatherLocationKey(pos){
   const lat=coordinateOrNull(pos&&pos.lat,-90,90),lon=coordinateOrNull(pos&&pos.lon,-180,180);
   if(lat===null||lon===null)return null;
-  // Identical ~1km rounded-coordinate cell AND place label AND GPS/fallback mode.
+  // Preserve the v1 cache key so existing entries remain usable.
   // The key is stored only locally, never included in diagnostics or public files.
   return [pos.ok?"current":"fallback",lat.toFixed(2),lon.toFixed(2),normalize(pos.city)].join("|");
 }
@@ -334,13 +337,18 @@ function weatherSlotPrefix(key){
   for(let i=0;i<key.length;i++)hash=Math.imul(hash^key.charCodeAt(i),16777619);
   return "model-"+(hash>>>0).toString(16)+"-";
 }
-function readWeatherEntry(fm,path,key,now){
+function readWeatherEntry(fm,path,key,now,allowUnnamed){
   if(typeof fm.fileSize==="function"&&fm.fileSize(path)>WEATHER_CACHE_MAX_BYTES)return {reason:"invalid-cache"};
   const text=fm.readString(path);
   if(typeof text!=="string"||text.length>WEATHER_CACHE_MAX_BYTES)return {reason:"invalid-cache"};
   const entry=JSON.parse(text);
   if(!entry||entry.schema!==WEATHER_CACHE_SCHEMA||entry.provider!=="open-meteo-nearest-v1"||typeof entry.key!=="string")return {reason:"invalid-cache"};
-  if(entry.key!==key)return {reason:"location-mismatch"};
+  if(entry.key!==key){
+    const cell=key.split("|").slice(0,3).join("|")+"|";
+    if(!allowUnnamed||!entry.key.startsWith(cell))return {reason:"location-mismatch"};
+    const storedCity=entry.key.slice(cell.length),requestedCity=key.slice(cell.length);
+    if(!storedCity||(storedCity!==UNRESOLVED_CITY&&requestedCity!==UNRESOLVED_CITY))return {reason:"location-mismatch"};
+  }
   if(!Number.isFinite(entry.savedAt)||entry.savedAt>+now||+now-entry.savedAt>WEATHER_MAX_AGE_MS)return {reason:"expired"};
   const weather=parseWeatherPayload(entry.payload,now);
   if(!weatherCacheEligible(weather,now)||!completeWeek(weather))return {reason:weather.stale?"expired":"invalid-cache"};
@@ -353,8 +361,17 @@ function readWeatherCache(pos,now=new Date()){
     const key=weatherLocationKey(pos);if(key===null)return {reason:"invalid-position"};
     const {fm,dir,path}=weatherCacheAccess();
     const prefix=weatherSlotPrefix(key);
-    const slots=typeof fm.listContents==="function"&&fm.fileExists(dir)?
-      fm.listContents(dir).filter(n=>n.startsWith(prefix)&&/^model-[0-9a-f]+-\d{13}\.json$/.test(n)).sort().reverse():[];
+    const allowUnnamed=pos.ok===true;
+    const unnamedPrefix=allowUnnamed?weatherSlotPrefix(weatherLocationKey({...pos,city:UNRESOLVED_CITY})):null;
+    const slots=typeof fm.listContents==="function"&&fm.fileExists(dir)?fm.listContents(dir).filter(name=>{
+      const match=/^model-[0-9a-f]+-(\d{13})\.json$/.exec(name);
+      if(!match)return false;
+      if(name.startsWith(prefix))return true;
+      // Older filenames hash the city. Search other recent slots only for a missing city.
+      const age=+now-Number(match[1]);
+      return allowUnnamed&&(pos.city===UNRESOLVED_CITY||name.startsWith(unnamedPrefix))&&
+        age>=-WEATHER_FUTURE_TOLERANCE_MS&&age<=WEATHER_MAX_AGE_MS;
+    }).sort().reverse():[];
     let last={reason:"missing"};
     // Validate the full scope in the entry as well as its filename. Legacy
     // last-good-v1.json remains readable on the first offline run after upgrade.
@@ -363,7 +380,7 @@ function readWeatherCache(pos,now=new Date()){
     let newest=null;
     for(const candidate of paths){
       let result;
-      try{result=readWeatherEntry(fm,candidate,key,now);}catch(_){result={reason:"read-failed"};}
+      try{result=readWeatherEntry(fm,candidate,key,now,allowUnnamed);}catch(_){result={reason:"read-failed"};}
       if(result.weather&&(!newest||+result.weather.validAt>+newest.weather.validAt))newest=result;
       if(!result.weather)last=result;
     }
@@ -428,13 +445,13 @@ function weatherFetchLog(result){
     " cache="+(caches.has(result.cache)?result.cache:"unused")+
     " save="+(saves.has(result.save)?result.save:"not-attempted"));
 }
-async function getWeather(pos,active=()=>true){
+async function getWeather(coordinates,active=()=>true,namedPosition=coordinates){
   if(!active())return weatherUnavailable("time-budget");
-  if(weatherLocationKey(pos)===null){
+  if(weatherLocationKey(coordinates)===null){
     weatherFetchLog({source:"none",attempts:0,reason:"invalid-position"});
     return weatherUnavailable("invalid-position");
   }
-  const url="https://api.open-meteo.com/v1/forecast?latitude="+pos.lat+"&longitude="+pos.lon+"&current=temperature_2m,weather_code,is_day,precipitation,rain,showers,snowfall&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&temperature_unit=celsius&timezone=auto&forecast_days=7&cell_selection=nearest";
+  const url="https://api.open-meteo.com/v1/forecast?latitude="+coordinates.lat+"&longitude="+coordinates.lon+"&current=temperature_2m,weather_code,is_day,precipitation,rain,showers,snowfall&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&temperature_unit=celsius&timezone=auto&forecast_days=7&cell_selection=nearest";
   let attempts=0,last={reason:"network",status:null},failedWeather=null;
   for(let attempt=0;attempt<2;attempt++){
     attempts++;
@@ -443,6 +460,8 @@ async function getWeather(pos,active=()=>true){
     if(response.ok){
       const weather=parseWeatherPayload(response.data);
       if(usableWeather(weather)){
+        const pos=await namedPosition;
+        if(!active())return weatherUnavailable("time-budget");
         const save=saveWeatherCache(pos,response.data,weather);
         if(save==="older-model"){
           const latest=readWeatherCache(pos);
@@ -462,6 +481,7 @@ async function getWeather(pos,active=()=>true){
     await weatherRetryPause();
     if(!active())return weatherUnavailable("time-budget");
   }
+  const pos=await namedPosition;
   if(!active())return weatherUnavailable("time-budget");
   const cached=readWeatherCache(pos);
   weatherFetchLog({source:cached.weather?"cache":"none",attempts,reason:last.reason,status:last.status,cache:cached.reason});
@@ -515,8 +535,16 @@ async function getEvents(){
   }catch(_){return {ok:false,total:0,items:[]};}
 }
 
+// Canonicalize only for classification. Keep the original spelling on the widget.
+function deadlineWords(text){
+  return normalize(text)
+    .replace(/申し込み?|申込み/g,"申込")
+    .replace(/締め?切り?|〆切り?/g,"締切")
+    .replace(/(申込|申請|受付|提出|応募|回答|予約|入金|支払|登録)\s*〆(?![ぁ-んァ-ヶ一-龠])/g,"$1締切")
+    .replace(/無期限|(?:期限|締切)(?:\s*[はがも：:]\s*|\s*)(?:なし|無し|ナシ|ありません|ございません|ない)/g," ");
+}
 function isDeadlineText(text){
-  return any(normalize(text),DEADLINE_KEYWORDS);
+  return /締切|期限|最終日|必着/.test(deadlineWords(text));
 }
 
 function cleanDeadlineTitle(title,date){
@@ -904,10 +932,10 @@ function currentWeatherInfo(weather){
   return [info[0],info[1],code,"weather-code"];
 }
 function deadlineHasTime(item){return !!item&&item.hasTime===true;}
-function isInternalTarget(item){return /内部(?:締切|期限|目標)/.test(normalize(item&&item.title));}
+function isInternalTarget(item){return /内部(?:締切|期限|目標)/.test(deadlineWords(item&&item.title));}
 function deadlineKindLabel(item){
   if(isInternalTarget(item))return "内部目標";
-  return /(?:申込|申請)(?:締切|〆切|期限)/.test(normalize(item&&item.title))?"申込締切":"重要期限";
+  return /(?:申込|申請)(?:締切|期限)/.test(deadlineWords(item&&item.title))?"申込締切":"重要期限";
 }
 function deadlineTimeElapsed(item,now=STATUS_NOW){return deadlineHasTime(item)&&+item.date<=+now;}
 function deadlineCountdown(item,now=STATUS_NOW){
@@ -1011,7 +1039,7 @@ function nextRefresh(){
   const boundaries=[...actionableDeadlines.filter(deadlineHasTime).map(item=>+item.date),
     ...scheduleRows.filter(item=>!item.allDay&&!hasUnannouncedTime(item)).flatMap(item=>[+item.date,+item.endDate])]
     .filter(time=>Number.isFinite(time)&&time>+now);
-  return new Date(Math.min(now.getTime()+Math.max(1,minutes===null?15:minutes)*60000,
+  return new Date(Math.min(now.getTime()+Math.max(1,minutes===null?5:minutes)*60000,
     addDays(dayStart(now),1).getTime(),...boundaries));
 }
 
@@ -1059,11 +1087,13 @@ const fetchedAt=new Date(RUN_NOW);
 // Calendar reads do not depend on GPS/geocoding and start immediately.
 const eventsPromise=getEvents(),deadlinePromise=getImportantDeadlines();
 const ann=anniversary(),upcomingPromise=getUpcomingNext(ann);
-const positionPromise=getPosition();
-const weatherPromise=positionPromise.then(async pos=>{
-  const result=await componentGuard("weather",active=>getWeather(pos,active),config.runsInWidget?5500:9700);
+const coordinatesPromise=getCoordinates();
+const positionPromise=coordinatesPromise.then(resolveCity);
+// The provider needs only coordinates. Resolve the city in parallel and use it for cache validation.
+const weatherPromise=coordinatesPromise.then(async coordinates=>{
+  const result=await componentGuard("weather",active=>getWeather(coordinates,active,positionPromise),config.runsInWidget?5500:9700);
   if(result.ok)return result.value;
-  const cached=readWeatherCache(pos);
+  const cached=readWeatherCache(await positionPromise);
   weatherFetchLog({source:cached.weather?"cache":"none",attempts:result.reason==="timer-unavailable"?0:null,reason:"time-budget",cache:cached.reason});
   if(cached.weather){cached.weather.fetchFailure=result.reason;return cached.weather;}
   return weatherUnavailable("time-budget");
